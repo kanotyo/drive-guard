@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#091017">
 <link rel="manifest" href="manifest.json?v=3">
 <link rel="apple-touch-icon" href="icon.png">
-<title>Drive Guard 2.0</title>
+<title>Drive Guard 2.1</title>
 <style>
 :root{color-scheme:dark;--ink:#f1f6f9;--muted:#b4c2d1;--line:#2a3946;--mint:#67e3c5;--panel:#121d27}
 *{box-sizing:border-box}
@@ -117,37 +117,44 @@ main{grid-template-columns:minmax(0,1.45fr) minmax(245px,1fr);gap:14px;align-ite
 .dgthumb{width:min(38vw,168px);max-width:100%;height:auto;aspect-ratio:16/9;object-fit:cover;border-radius:9px;display:block;background:#070e15;margin:0 0 9px}
 #list label .dgthumb{max-width:25%;margin:0;flex:none}
 article .row button{font-size:15px;padding:8px;min-height:44px}
-.cinema{overflow:hidden;background:#020509}
-.cinema main,main:fullscreen{
- position:fixed;inset:0;z-index:5;background:#020509;display:flex;flex-direction:column;align-items:stretch;justify-content:center;justify-content:safe center;
- padding:max(5px,env(safe-area-inset-top)) max(6px,env(safe-area-inset-right)) max(5px,env(safe-area-inset-bottom)) max(6px,env(safe-area-inset-left));
- overflow:auto;gap:10px
-}
-.cinema .monitor{position:static;display:block;flex:none}
-.cinema .finder{border:0;border-radius:0;width:100%;max-width:none;margin:auto}
-.cinema .telemetry{position:absolute;top:6px;left:6px;right:6px;padding:4px 8px;border-radius:8px;background:#020509aa;pointer-events:none}
-.cinema #clock,.cinema #speed{font-size:18px}
-.cinema #coords,.cinema .aux,.cinema .storage,.cinema #featureStatus,.cinema #battery{display:none}
-.cinema .control{gap:8px;width:100%;margin-inline:auto;max-width:780px;flex:none}
-.cinema #status{font-size:15px}
-.cinema #alertLine{font-size:15px}
-.cinema #full::before{display:none}
-@media(orientation:landscape) and (min-width:525px){
- .cinema main{gap:4px}
- .cinema .finder{max-width:min(100%,calc((100dvh - 92px - env(safe-area-inset-top) - env(safe-area-inset-bottom))*16/9))}
- .cinema .control{grid-template-columns:1fr 1fr;gap:4px 6px}
- .cinema #status,.cinema #alertLine{grid-column:1/-1;font-size:14px;line-height:1.35}
- .cinema #alertLine{padding:3px 6px}
- .cinema .actions,.cinema .pair{gap:6px}
- .cinema button,.cinema #start,.cinema #stop{min-height:44px;padding:5px 2px;font-size:15px}
- .cinema .actions{grid-template-columns:1.4fr 1fr}
- .cinema:has(#alertLine:not(:empty)) .finder{max-width:min(100%,calc((100dvh - 145px - env(safe-area-inset-top) - env(safe-area-inset-bottom))*16/9))}
+html:has(body.cinema),body.cinema{overflow:hidden;overscroll-behavior:none;background:#020509}
+body.cinema{padding:0;max-width:none}
+.cinema> :not(main):not(#shade){display:none}
+.cinema main{position:fixed;inset:0;z-index:5;height:100%;height:100dvh;width:100%;display:block;overflow:hidden;background:#020509;isolation:isolate}
+.cinema .monitor,.cinema .finder{display:block;position:absolute;inset:0;border:0;border-radius:0;width:100%;height:100%;max-width:none;margin:0;padding:0}
+.cinema .finder{container-type:size}
+/* Cover the viewport with the same centered 16:9 crop as the recorder. */
+.cinema #preview{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:max(100%,177.77778dvh);height:auto;max-width:none;aspect-ratio:16/9;object-fit:cover;object-position:center}
+@supports(width:1cqh){.cinema #preview{width:max(100cqw,177.77778cqh)}}
+.cinema .standby{z-index:1}
+.cinema .telemetry{position:absolute;z-index:2;top:max(10px,env(safe-area-inset-top));left:max(12px,env(safe-area-inset-left));right:max(12px,env(safe-area-inset-right));padding:0;background:none;pointer-events:none}
+.cinema #clock,.cinema .meter{font-size:17px;padding:5px 11px;background:rgba(2,10,18,.48);border-radius:12px;text-shadow:0 1px 3px #000}
+.cinema #speed{font-size:19px}
+.cinema:has(#stop:enabled) #clock:before{content:"● ";color:#ff635f}
+.cinema #coords,.cinema .aux,.cinema .storage,.cinema #featureStatus,.cinema #battery,.cinema #full:before{display:none}
+.cinema .control{position:absolute;z-index:3;bottom:max(10px,env(safe-area-inset-bottom));left:max(10px,env(safe-area-inset-left));right:max(10px,env(safe-area-inset-right));width:auto;max-width:780px;margin:auto;gap:7px;max-height:85%;overflow:auto}
+.cinema #alertLine,.cinema #status{grid-column:1/-1;justify-self:center;text-align:center;font-size:14px;line-height:1.35;border-radius:10px;color:white;text-shadow:0 1px 3px black;padding:4px 10px}
+.cinema #status{background:rgba(2,10,18,.46)}
+.cinema #alertLine:not(:empty){background:rgba(115,22,20,.83)}
+.cinema .control:has(#alertLine:not(:empty)) #status{display:none}
+.cinema .pair,.cinema .actions{gap:7px;grid-template-columns:1fr 1fr}
+.cinema .control button,.cinema #start,.cinema #stop,.cinema #protect,.cinema #full{
+ color:#fff;background:rgba(6,19,29,.44);border:1px solid #ffffff85;min-height:46px;padding:6px 3px;font-size:16px;line-height:1.2;font-weight:650;text-shadow:0 1px 3px #000;border-radius:14px}
+.cinema #start:enabled{background:rgba(4,95,75,.58);border-color:#8ff6d8}
+.cinema #stop:enabled{background:rgba(161,29,30,.58);border-color:#ffb3a9}
+.cinema #protect:enabled{background:rgba(94,63,12,.56);border-color:#ffd28c}
+.cinema .control button:disabled{opacity:.56}
+.cinema .control button:active{background:#15443e}
+@media(orientation:landscape) and (min-width:540px){
+ .cinema .control{grid-template-columns:1fr 1.18fr}
+ .cinema .actions{grid-template-columns:1.32fr 1fr}
+ .cinema .control button,.cinema #start,.cinema #stop,.cinema #protect,.cinema #full{font-size:clamp(14px,2.2vw,17px)}
 }
 @media(max-width:355px){.version{font-size:12px;padding-inline:4px}h1{gap:5px}}
 </style>
 </head>
 <body>
-<header><h1><svg width="28" height="31" viewBox="0 0 28 31" fill="none" stroke="#67e3c5" stroke-width="2.2" aria-hidden="true"><path d="M14 2 26 6v8q0 9-12 15Q2 23 2 14V6Z"/><circle cx="14" cy="14" r="6"/><circle cx="14" cy="14" r="1.5" fill="#67e3c5"/></svg>DRIVE GUARD <span class="version">2.0</span></h1><strong id="rec">停止</strong></header>
+<header><h1><svg width="28" height="31" viewBox="0 0 28 31" fill="none" stroke="#67e3c5" stroke-width="2.2" aria-hidden="true"><path d="M14 2 26 6v8q0 9-12 15Q2 23 2 14V6Z"/><circle cx="14" cy="14" r="6"/><circle cx="14" cy="14" r="1.5" fill="#67e3c5"/></svg>DRIVE GUARD <span class="version">2.1</span></h1><strong id="rec">停止</strong></header>
 <main>
 <div class="monitor">
 <div class="finder">
@@ -168,7 +175,7 @@ article .row button{font-size:15px;padding:8px;min-height:44px}
 <p id="battery"></p>
 </div>
 </main>
-<small id="wide">横長 16:9 固定。縦持ちでは映像の上下を切り取り、中央を録画します。</small><details class="panel"><summary>設定</summary>
+<small id="wide">横長 16:9 固定。全画面では映像の一部を拡大表示します。録画範囲の確認は通常表示で。</small><details class="panel"><summary>設定</summary>
 <label>保存上限<select id="limit"><option value="0.5">500MB</option><option value="1">1GB</option><option value="2">2GB</option><option value="5">5GB</option><option value="10" selected>10GB</option><option value="20">20GB</option></select></label>
 <label>録画区間（秒）<select id="seconds"><option>30</option><option selected>60</option><option>180</option></select></label>
 <label>画質<select id="quality"><option value="720">720p</option><option value="1080" selected>1080p</option></select></label>
@@ -194,5 +201,6 @@ article .row button{font-size:15px;padding:8px;min-height:44px}
 <div id="shade" hidden><p>画面減光モード</p><p id="darkStatus"></p><button id="undim">通常表示に戻す</button></div>
 <script src="app.js?v=6"></script>
 </body></html>
+
 
 
