@@ -1,12 +1,12 @@
 'use strict';
 // An older cached page may load this script before the new HTML arrives.
-if(!document.getElementById('wide')){
+if(!document.getElementById('alertLine')){
   document.getElementById('status').textContent='更新版を読み込んでいます。';
   const url=new URL(location.href);
-  if(url.searchParams.get('v')!=='5'){url.searchParams.set('v','5');location.replace(url)}
+  if(url.searchParams.get('v')!=='6'){url.searchParams.set('v','6');location.replace(url)}
   else document.getElementById('status').textContent='更新中です。少し待ってから再読み込みしてください。';
 }else{
-const $=id=>document.getElementById(id), controls=['limit','seconds','quality','audio','sensitivity','gps','stamp','night','eco'];
+const $=id=>document.getElementById(id), controls=['limit','seconds','quality','audio','sensitivity','gps','stamp','night','eco','speedStamp','autoNight','sounds'];
 let db,stream,segment,active=false,busy=false,wake=null,started=0,protectUntil=0,lastShock=0,motionReady=false,playUrl=null,playingId=null,queue=Promise.resolve(),errorMessage='',cfg;
 const say=t=>{$('status').textContent=t;$('darkStatus').textContent=t};
 const serial=f=>{const p=queue.then(f);queue=p.catch(()=>{});return p};
@@ -34,12 +34,122 @@ const put=c=>tx('readwrite',s=>s.put(c));
 const remove=id=>tx('readwrite',s=>s.delete(id));
 const cap=()=>Number($('limit').value)*1e9;
 function candidates(rows,now){return rows.filter(c=>!c.locked&&c.end<now-30000&&c.id!==playingId).sort((a,b)=>a.start-b.start)}
-async function space(extra=0){let rows=await all(),used=rows.reduce((a,c)=>a+c.size,0),max=cap();let est=await navigator.storage?.estimate?.().catch(()=>null);let free=est?.quota!=null&&est?.usage!=null?est.quota-est.usage:Infinity;for(const c of candidates(rows,Date.now())){if(used+extra<=max&&free>=extra+20e6)break;await remove(c.id);used-=c.size;free+=c.size}if(used+extra>max||free<extra+20e6)throw new Error('保存容量不足。保護済み・直近映像は削除しません。');}
-async function stats(){let rows=await all(),used=rows.reduce((a,c)=>a+c.size,0),locked=rows.filter(c=>c.locked).reduce((a,c)=>a+c.size,0);$('bar').value=Math.min(1,used/cap());$('usage').textContent=`使用 ${(used/1e9).toFixed(2)} / ${cap()/1e9}GB ・保護 ${(locked/1e9).toFixed(2)}GB`;}
+// The quota belongs to the whole origin. Treat it as advisory and keep a small reserve.
+async function availableBytes(){
+  try{
+    const est=await navigator.storage?.estimate?.();
+    if(Number.isFinite(est?.quota)&&est.quota>0&&Number.isFinite(est.usage))
+      return Math.max(0,est.quota-est.usage-20e6);
+  }catch{}
+  return Infinity;
+}
+// Decide which clips may roll off and persist the replacement in ONE transaction.
+// No async waits inside the cursor callback (transactions auto-close on Safari).
+async function saveClip(c){
+  if(!c?.blob?.size||c.size!==c.blob.size)throw Error('録画データが空または不完全です。');
+  const free=await availableBytes(),max=cap();
+  if(!Number.isFinite(max)||max<=0)throw Error('保存上限を確認してください。');
+  return new Promise((resolve,reject)=>{
+    const t=db.transaction('clips','readwrite'),store=t.objectStore('clips');
+    const meta=[];
+    let used=0,warning='',failure;
+    t.oncomplete=()=>resolve(warning);
+    t.onabort=()=>{
+      const e=failure||t.error;
+      reject(Error(e?.name==='QuotaExceededError'?'空き容量不足で保存できません。既存映像は残っています。':'録画を保存できません。既存映像は残っています。'));
+    };
+    t.onerror=e=>{if(!failure)failure=e.target.error};
+    const r=store.openCursor();
+    r.onsuccess=()=>{
+      try{
+        const cur=r.result;
+        if(cur){
+          const {id,size,locked,start,end}=cur.value;
+          used+=size;
+          meta.push({id,size,locked,start,end});
+          cur.continue();
+          return;
+        }
+        // Anchor the 30-second guard to the actual capture, even after a slow write.
+        let reclaimed=0;
+        const needed=Math.max(0,used+c.size-max,c.size-free);
+        if(needed>0){
+          for(const old of candidates(meta,Math.min(Date.now(),c.end))){
+            store.delete(old.id);
+            reclaimed+=old.size;
+            if(reclaimed>=needed)break;
+          }
+        }
+        if(reclaimed<needed)warning='直前の映像は保存しました。保存上限または空き容量を確認してください。';
+        store.add(c);
+      }catch(e){failure=e;t.abort()}
+    };
+  });
+}
+let statsVersion=0;
+async function stats(){
+  const version=++statsVersion;
+  const [rows,free]=await Promise.all([all(),availableBytes()]);
+  if(version!==statsVersion)return;
+  const max=cap(),used=rows.reduce((n,c)=>n+c.size,0);
+  const locked=rows.reduce((n,c)=>n+(c.locked?c.size:0),0);
+  $('bar').value=Math.min(1,used/max);
+  $('usage').textContent='使用 '+(used/1e9).toFixed(2)+' / '+max/1e9+'GB ・保護 '+(locked/1e9).toFixed(2)+'GB';
+  const bps=($('eco').checked?1800000:Number($('quality').value)===1080?6000000:3000000)+($('audio').checked?128000:0);
+  const time=bytes=>{
+    if(bytes<=0)return '0分';
+    const m=Math.floor(bytes*8/bps/60);
+    return m<1?'1分未満':(m>=60?Math.floor(m/60)+'時間':'')+m%60+'分';
+  };
+  const total=Math.min(max,used+free);
+  $('remaining').textContent='目安　上書きまで '+time(total-used)+' ・ 通常映像の保持 '+time(total-locked);
+}
+
 function ui(){updateBulk(); $('start').disabled=active||busy||!db;$('stop').disabled=!active;$('protect').disabled=!active;controls.forEach(x=>$(x).disabled=active||busy);$('rec').textContent=segment?.r.state==='recording'?'● REC':active?'切替中':'停止';}
 function mime(){return ['video/mp4','video/webm;codecs=vp8,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))}
-async function lockWake(){try{wake=await navigator.wakeLock?.request('screen');return !!wake}catch{return false}}
+let audioCtx,wakeTimer;
+function warn(text){
+  $('alertLine').textContent=text;
+  if(text)$('shade').hidden=true
+}
+function unlockSound(){
+  if(!$('sounds').checked)return;
+  try{audioCtx??=new (window.AudioContext||window.webkitAudioContext)();audioCtx.resume().catch(()=>{})}catch{}
+}
+function tone(kind){
+  if(!$('sounds').checked||!audioCtx)return;
+  try{
+    (kind==='error'?[410,410,310]:kind==='start'?[620,930]:[780,520]).forEach((hz,i)=>{
+      const at=audioCtx.currentTime+i*.17,o=audioCtx.createOscillator(),g=audioCtx.createGain();
+      o.frequency.value=hz;g.gain.setValueAtTime(.075,at);g.gain.exponentialRampToValueAtTime(.001,at+.14);
+      o.connect(g);g.connect(audioCtx.destination);o.start(at);o.stop(at+.15)
+    })
+  }catch{}
+}
+const wakeAlert='スリープ防止が無効です。画面をロックしないでください。';
+async function lockWake(retry=false){
+  const session=raw;
+  try{
+    const next=await navigator.wakeLock?.request('screen');
+    if(!next)return false;
+    if(!session||session!==raw||document.hidden||(retry&&!active)){next.release().catch(()=>{});return false}
+    wake=next;
+    next.addEventListener('release',()=>{
+      if(wake!==next)return;
+      wake=null;
+      if(active&&!document.hidden){
+        warn(wakeAlert);
+        wakeTimer=setTimeout(async()=>{
+          if(active&&raw===session&&!document.hidden&&!wake&&await lockWake(true)&&$('alertLine').textContent===wakeAlert)warn('')
+        },3000)
+      }
+    },{once:true});
+    return !next.released;
+  }catch{return false}
+}
+
 function createStamp(video, rawStream, fps, onFailure, night=false, burn=true) {
+  const overlaySpeed=checked('gps')&&checked('speedStamp');
   const canvas=document.createElement('canvas');
   const h=cfg.quality,w=h===1080?1920:1280;
   if(!w||!h||typeof canvas.captureStream!=='function') throw Error('16:9映像処理に未対応');
@@ -47,9 +157,9 @@ function createStamp(video, rawStream, fps, onFailure, night=false, burn=true) {
   canvas.height=h;
   const ctx=canvas.getContext('2d',{alpha:false});
   if(!ctx) throw Error('16:9映像処理を開始できません');
-  let nightApplied=false;
-  if(night&&"filter" in ctx){
-    try{ctx.filter="brightness(1.25)";nightApplied=ctx.filter!=="none";ctx.filter="none"}catch{}
+  let filterSupported=false;
+  if("filter" in ctx){
+    try{ctx.filter="brightness(1.25)";filterSupported=ctx.filter!=="none";ctx.filter="none"}catch{}
   }
   const rate=Math.max(1,Math.min(30,Number(fps)||30)), interval=1000/rate;
   const size=Math.max(10,Math.round(Math.min(w,h)*0.038)), pad=Math.ceil(size*0.38);
@@ -63,17 +173,27 @@ function createStamp(video, rawStream, fps, onFailure, night=false, burn=true) {
     const vw=video.videoWidth,vh=video.videoHeight;
     if(!vw||!vh||video.readyState<2)return false;
     const sw=Math.min(vw,vh*16/9),sh=sw*9/16;
+    const nightApplied=night&&filterSupported;
     if(nightApplied)ctx.filter='brightness(1.25)';
     ctx.drawImage(video,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,w,h);
     if(nightApplied)ctx.filter="none";
-    if(!burn)return true;
     const now=Date.now();
+    const top=h-size-3*pad;
+    if(overlaySpeed&&freshSpeed&&now>=freshSpeed.time&&now-freshSpeed.time<5000){
+      const value=freshSpeed.text;
+      const width=freshSpeed.width||(freshSpeed.width=Math.ceil(ctx.measureText(value).width)+2*pad);
+      ctx.fillStyle='rgba(0,0,0,0.73)';
+      ctx.fillRect(w-pad-width,top,width,size+2*pad);
+      ctx.fillStyle='#fff';
+      ctx.fillText(value,w-width,top+pad);
+    }
+    if(!burn)return true;
     if(Math.floor(now/1000)!==second){
       second=Math.floor(now/1000);
       const d=new Date(now);
       label=d.getFullYear()+'-'+two(d.getMonth()+1)+'-'+two(d.getDate())+' '+two(d.getHours())+':'+two(d.getMinutes())+':'+two(d.getSeconds());
     }
-    const left=pad,top=h-size-3*pad;
+    const left=pad;
     ctx.fillStyle='rgba(0,0,0,0.73)';
     ctx.fillRect(left,top,labelWidth,size+2*pad);
     ctx.fillStyle='#fff';
@@ -123,13 +243,15 @@ function createStamp(video, rawStream, fps, onFailure, night=false, burn=true) {
     timer=setInterval(()=>{
       if(!document.hidden&&(track.readyState!=='live'||video.paused||performance.now()-last>4000))fail();
     },1000);
-    return {stream,stop,nightApplied};
+    return {stream,stop,setNight(value){night=value},get nightApplied(){return night&&filterSupported}};
   }catch(e){stop();throw e}
 }
 
 let raw=null, pipeline=null, geoId=null, geoTimer=null, geoToken=0;
 const checked=id=>$(id).checked;
+let freshSpeed=null;
 function stopGPS(){
+  freshSpeed=null;
   geoToken++;
   if(geoId!==null)navigator.geolocation.clearWatch(geoId);
   geoId=null;clearTimeout(geoTimer);
@@ -142,43 +264,81 @@ function startGPS(){
   const token=geoToken;
   function unavailable(label){
     if(token!==geoToken)return;
-    clearTimeout(geoTimer);
+    clearTimeout(geoTimer);freshSpeed=null;
     $('speed').textContent='—';$('coords').textContent=label;
   }
   unavailable('測位中');
   try{
     geoId=navigator.geolocation.watchPosition(({coords:c,timestamp})=>{
       if(token!==geoToken||!active)return;
-      const age=Math.max(0,Date.now()-timestamp);
-      if(!Number.isFinite(age)||age>=10000)return unavailable('測位待ち');
+      const age=Date.now()-timestamp;
+      if(!Number.isFinite(age)||age<0||age>=5000)return unavailable('測位待ち');
       clearTimeout(geoTimer);
       $('speed').textContent=Number.isFinite(c.speed)&&c.speed>=0?String(Math.round(c.speed*3.6)):'—';
+      freshSpeed=$('speed').textContent==='—'?null:{time:timestamp,text:$('speed').textContent+' km/h'};
       $('coords').textContent=c.latitude.toFixed(5)+', '+c.longitude.toFixed(5)+'  ±'+Math.round(c.accuracy)+'m';
-      geoTimer=setTimeout(()=>unavailable('測位待ち'),10000-age);
+      geoTimer=setTimeout(()=>unavailable('測位待ち'),5000-age);
     },e=>unavailable(e.code===1?'位置情報の許可なし':'測位できません'),
       {enableHighAccuracy:!checked('eco'),maximumAge:2000,timeout:12000});
   }catch{unavailable('GPS 利用不可')}
 }
+function isNightMode(){
+  if(!checked('autoNight'))return checked('night');
+  const hour=new Date().getHours();
+  return hour>=18||hour<6;
+}
+let displayedNight=null;
 function showModes(){
-  const eco=checked('eco'),night=checked('night');
+  const eco=checked('eco'),night=isNightMode();
+  displayedNight=night;
+  pipeline?.setNight(night);
   $('preview').style.filter=night?'brightness(1.25)':'none';
   $('battery').textContent=eco?'省電力 720p / 15fps':'標準';
   $('featureStatus').textContent=[
     active?'横長 16:9 ・ '+cfg.quality+'p':'横長 16:9',
     checked('stamp')?(pipeline?'16:9映像処理中':active?'16:9映像処理不可':'日時オン'):'日時オフ',
-    night?(pipeline?.nightApplied?'夜間補正中':'夜間プレビュー'):''
+    checked('speedStamp')?(checked('gps')?'速度記録オン':'速度記録にはGPSが必要'):'',
+    night?(pipeline?.nightApplied?'夜間補正中':'夜間プレビュー'):checked('autoNight')?'夜間自動・昼間':''
   ].filter(Boolean).join(' ・ ');
   if(!active)stopGPS();
 }
 function prepareVideo(){
   pipeline=createStamp($('preview'),raw,checked('eco')?15:30,()=>{
     if(active&&pipeline)halt('16:9映像処理が中断しました。録画を確認してください。');
-  },checked('night'),checked('stamp'));
+  },isNightMode(),checked('stamp'));
   stream=pipeline.stream;
 }
+
+// Use device-local time, including when a drive crosses either boundary.
+setInterval(()=>{
+  if(!document.hidden&&checked('autoNight')&&displayedNight!==isNightMode())showModes();
+},1000);
+function setCinema(enabled){
+  document.body.classList.toggle('cinema',enabled);
+  $('full').textContent=enabled?'元に戻す':'全画面';
+  $('full').setAttribute('aria-pressed',String(enabled));
+  if(enabled)window.scrollTo(0,0);
+}
+$('full').onclick=()=>{
+  const enable=!document.body.classList.contains('cinema');
+  setCinema(enable);
+  if(enable){
+    // CSS mode remains usable when the iPhone cannot fullscreen an HTML element.
+    try{document.documentElement.requestFullscreen?.()?.catch(()=>{})}catch{}
+  }else if(document.fullscreenElement){
+    try{document.exitFullscreen?.()?.catch(()=>{})}catch{}
+  }
+};
+document.addEventListener('fullscreenchange',()=>{
+  if(!document.fullscreenElement)setCinema(false);
+});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&!document.fullscreenElement&&document.body.classList.contains('cinema'))setCinema(false);
+});
+
 async function begin(){
   if(active||busy)return;
-  busy=true;ui();
+  busy=true;ui();errorMessage='';warn('');lastCut=0;started=0;
   try{
     if(!isSecureContext||!navigator.mediaDevices||!window.MediaRecorder)throw Error('HTTPSのSafariで開いてください');
     const eco=checked('eco'),fps=eco?15:30;
@@ -193,7 +353,7 @@ async function begin(){
     stream=null;
     const preview=$('preview');
     preview.srcObject=raw;
-    for(const t of raw.getTracks())t.addEventListener('ended',()=>{if(raw?.getTracks().includes(t))halt('カメラまたはマイクが中断されました')});
+    for(const t of raw.getTracks())t.addEventListener('ended',()=>{if(active&&raw?.getTracks().includes(t))halt('カメラまたはマイクが中断されました')});
     await preview.play();
     if(!preview.videoWidth||!preview.videoHeight)await new Promise(resolve=>{
       const done=()=>{preview.removeEventListener('resize',done);resolve()};
@@ -204,40 +364,248 @@ async function begin(){
     prepareVideo();
     active=true;started=Date.now();protectUntil=0;
     newSegment();
-    showModes();startGPS();
+    showModes();startGPS();tone('start');if(!awake)warn(wakeAlert);
     say(awake?'録画中。画面を開いたままにしてください。':'録画中。画面ロックに注意してください。');
-  }catch(e){active=false;segment=null;cleanup();say('開始できません：'+e.message)}
-  finally{busy=false;ui()}
+  }catch(e){if(active)halt('開始できません：'+e.message);else{segment=null;releaseMedia();say('開始できません：'+e.message);warn('録画を開始できませんでした。');tone('error')}}
+  finally{if(!segment&&!pending||active)busy=false;ui()}
 }
-function newSegment(){if(!active)return;
-
-let type=mime(),r;try{r=new MediaRecorder(stream,{...(type?{mimeType:type}:{}),videoBitsPerSecond:cfg.quality===1080?6000000:checked('eco')?1800000:3000000})}catch(e){throw Error('16:9録画を開始できません。省電力モードをお試しください。')}let s={r,start:Date.now(),parts:[],locked:Date.now()<=protectUntil,timer:null,failed:false};segment=s;r.ondataavailable=e=>{if(e.data.size)s.parts.push(e.data)};r.onerror=()=>{s.failed=true;halt('録画エラー。直前区間の保存を試みます。')};r.onstart=ui;r.onstop=async()=>{clearTimeout(s.timer);let end=Date.now(),blob=new Blob(s.parts,{type:r.mimeType||s.parts[0]?.type||'video/mp4'});let c={id:crypto.randomUUID(),start:s.start,end,size:blob.size,locked:s.locked||s.start<=protectUntil,blob,type:blob.type};segment=null;busy=true;ui();try{if(!blob.size)throw Error('録画データが空です');await serial(async()=>{ // 先に確保し、保存失敗を明示する。保護区間は上限超過でも保存を試みる。
-try{await space(c.size)}catch(e){await put(c);throw e}await put(c)});await stats();if(s.failed)halt('録画エラー。保存した映像を確認してください。');if(active){busy=false;newSegment()}else{cleanup();if(errorMessage==='録画停止。最終区間を保存します。')say('録画を保存しました。');await render()}}catch(e){busy=false;halt('録画停止：'+e.message+'。直前区間が保存されているか確認してください。');await stats().catch(()=>{});await render().catch(()=>{})}};try{r.start()}catch(e){segment=null;throw Error('16:9録画を開始できません。省電力モードをお試しください。')}s.timer=setTimeout(()=>{if(r.state==='recording')r.stop()},cfg.seconds*1000);ui()}
-function cleanup(){
+let pending=0,finalizing=false,lastCut=0;
+function newSegment(){
+  if(!active)return;
+  const type=mime();
+  const r=new MediaRecorder(stream,{...(type?{mimeType:type}:{}),videoBitsPerSecond:cfg.quality===1080?6000000:checked('eco')?1800000:3000000});
+  const s={r,start:Date.now(),parts:[],locked:Date.now()<=protectUntil,closing:false};
+  segment=s;
+  r.ondataavailable=e=>{if(e.data.size)s.parts.push(e.data)};
+  r.onerror=()=>halt('録画エラー。直前の映像を確認してください。');
+  r.onstart=()=>{if(segment===s)ui()};
+  r.onstop=()=>finishSegment(s);
+  try{r.start()}catch(e){segment=null;throw e}
+  s.timer=setTimeout(()=>cut(s),cfg.seconds*1000);
+  ui()
+}
+function cut(s){
+  if(!s||s!==segment||s.closing)return;
+  s.closing=true;clearTimeout(s.timer);clearTimeout(s.early);
+  if(s.r.state!=='inactive'){
+    try{s.r.stop()}catch{finishSegment(s)}
+  }
+}
+async function finishSegment(s){
+  if(segment!==s)return;
+  clearTimeout(s.timer);clearTimeout(s.early);
+  segment=null;pending++;
+  const end=Date.now();
+  if(!s.closing&&active)halt('カメラの録画が予期せず停止しました。');
+  if(active&&pending>=3)halt('保存が追いつかないため停止しました。空き容量を確認してください。');
+  // Start the next interval before any storage I/O.
+  if(active){
+    try{newSegment()}catch{halt('次の録画を開始できません。直前の映像を確認してください。')}
+  }
+  if(!active)releaseMedia();
+  try{
+    const blob=new Blob(s.parts,{type:s.r.mimeType||s.parts[0]?.type||'video/mp4'});
+    s.parts=[];
+    if(!blob.size)throw Error('録画データが空です');
+    const c={id:crypto.randomUUID(),start:s.start,end,size:blob.size,locked:s.locked||s.start<=protectUntil,blob,type:blob.type};
+    const warning=await serial(()=>saveClip(c));
+    if(warning)halt(warning);
+    else if(c.locked&&active)say('保護映像を保存しました。録画を続けています。');
+    if(active)stats().catch(()=>{})
+  }catch(e){halt('保存失敗。未保存の区間があります。'+e.message)}
+  finally{pending--;await settle()}
+}
+function releaseMedia(){
   stopGPS();pipeline?.stop();pipeline=null;
   raw?.getTracks().forEach(t=>t.stop());raw=null;stream=null;
-  showModes();$('preview').srcObject=null;wake?.release().catch(()=>{});wake=null;busy=false;ui()}
-function halt(message='録画停止。最終区間を保存します。'){active=false;stopGPS();$('shade').hidden=true;errorMessage=message;say(message);if(segment&&segment.r.state!=='inactive'){busy=true;clearTimeout(segment.timer);try{segment.r.stop()}catch{cleanup()}}else if(!segment&&!busy){cleanup()}ui()}
-async function protect(source){if(!active)return;let now=Date.now();protectUntil=Math.max(protectUntil,now+30000);if(segment)segment.locked=true;try{await serial(async()=>{for(const c of await all())if(c.end>=now-30000&&!c.locked){const full=await getClip(c.id);full.locked=true;await put(full)}});say(source+'：前後30秒を含む区間を保護します');await stats()}catch(e){halt('保護処理失敗：'+e.message)}}
+  $('preview').srcObject=null;
+  const old=wake;wake=null;old?.release().catch(()=>{});
+  clearTimeout(wakeTimer);showModes()
+}
+async function settle(){
+  if(active||segment||pending||finalizing)return;
+  finalizing=true;busy=true;ui();
+  try{
+    await queue;
+    await Promise.all([render(),stats()]);
+    if(!errorMessage)say('録画を保存しました。')
+  }catch{warn('一覧を取得できません。保存状態を確認してください。')}
+  finally{busy=false;finalizing=false;ui()}
+}
+function halt(message=''){
+  const wasActive=active;
+  active=false;busy=true;stopGPS();$('shade').hidden=true;
+  if(message&&!errorMessage.startsWith('保存失敗')){
+    errorMessage=message;warn(message);say(message);
+  }else if(!errorMessage)say('録画停止。最終区間を保存します。');
+  if(wasActive)tone(message?'error':'stop');
+  ui();
+  if(segment)cut(segment);
+  else{releaseMedia();settle()}
+}
+function lockRecent(since){
+  return new Promise((resolve,reject)=>{
+    const t=db.transaction('clips','readwrite'),r=t.objectStore('clips').openCursor();
+    t.oncomplete=resolve;t.onabort=()=>reject(t.error||Error('保護できませんでした'));
+    r.onsuccess=()=>{
+      const cursor=r.result;if(!cursor)return;
+      const c=cursor.value;
+      if(c.end>=since&&!c.locked){c.locked=true;cursor.update(c)}
+      cursor.continue()
+    }
+  })
+}
+async function protect(source){
+  if(!active||!segment)return;
+  const now=Date.now(),s=segment;
+  protectUntil=Math.max(protectUntil,now+30000);s.locked=true;
+  say(source+'：直前の映像を保存中。以後30秒間も保護します。');
+  const locking=serial(()=>lockRecent(now-30000));
+  if(!s.closing&&!s.early){
+    const delay=Math.max(0,s.start+1200-now,lastCut+2500-now);
+    lastCut=now+delay;
+    s.early=setTimeout(()=>cut(s),delay)
+  }
+  try{await locking}catch{halt('直前の映像を保護できませんでした。録画一覧を確認してください。')}
+}
+
 async function motion(){try{if(typeof DeviceMotionEvent==='undefined')throw Error('センサー非対応');if(typeof DeviceMotionEvent.requestPermission==='function'&&await DeviceMotionEvent.requestPermission()!=='granted')throw Error('許可されませんでした');if(!motionReady){motionReady=true;window.addEventListener('devicemotion',e=>{let a=e.acceleration;if(!a||![a.x,a.y,a.z].every(Number.isFinite))return;let g=Math.hypot(a.x,a.y,a.z)/9.80665;if(active&&g>=Number($('sensitivity').value)&&Date.now()-lastShock>2000){lastShock=Date.now();protect('衝撃検知')}})}$('motion').textContent='衝撃検知：許可済み';say('衝撃検知を許可しました。感度は停車中に確認してください。')}catch(e){$('motion').textContent='衝撃検知オフ・再試行';say('衝撃検知不可：'+e.message)}}
-function closePlayer(){let p=$('player');p.pause();p.removeAttribute('src');p.load();p.hidden=true;if(playUrl)URL.revokeObjectURL(playUrl);playUrl=null;playingId=null}
-let choosing=false, chosen=new Set(), visible=[], renderVersion=0;
+let playEpoch=0,playlist=[],choosing=false,chosen=new Set(),visible=[],renderVersion=0,deleting=false;
+const batchButton=document.createElement('button'),continuous=document.createElement('button'),shelf=document.createElement('div');
+$('bulk').append(batchButton);
+continuous.textContent='連続再生（古い順）';
+shelf.className='row';
+$("player").before?.(continuous,shelf);
+const tellGallery=text=>{$('notice').textContent=text};
+function closePlayer(){
+  playEpoch++;playlist=[];
+  const p=$('player');p.onended=null;p.pause();p.removeAttribute('src');p.load();p.hidden=true;
+  if(playUrl)URL.revokeObjectURL(playUrl);
+  playUrl=null;playingId=null;continuous.textContent='連続再生（古い順）';
+}
+async function playClips(ids,chain=false){
+  if(active||busy||!ids.length)return;
+  closePlayer();
+  const epoch=playEpoch,p=$('player');
+  playlist=ids.slice();
+  if(chain)continuous.textContent='連続再生を終了';
+  async function next(){
+    if(epoch!==playEpoch||busy||active)return;
+    if(!playlist.length){closePlayer();tellGallery('連続再生が終了しました。');return}
+    const id=playlist.shift();
+    try{
+      const c=await getClip(id);
+      if(epoch!==playEpoch||busy||active)return;
+      if(playUrl)URL.revokeObjectURL(playUrl);
+      playingId=id;playUrl=URL.createObjectURL(c.blob);
+      p.src=playUrl;p.hidden=false;p.onended=chain?next:null;
+      tellGallery('再生：'+new Date(c.start).toLocaleString('ja-JP'));
+      if(ids.length===playlist.length+1)p.scrollIntoView?.({block:'nearest'});
+      try{await p.play()}catch{if(epoch===playEpoch)tellGallery('動画の再生ボタンを押してください。')}
+    }catch(e){if(epoch===playEpoch){closePlayer();tellGallery(e.message)}}
+  }
+  await next()
+}
+const filteredClips=()=>visible.filter(c=>!$('only').checked||c.locked);
+continuous.onclick=()=>{if($('player').onended){closePlayer();tellGallery('連続再生を終了しました。')}else playClips(filteredClips().reverse().map(c=>c.id),true)};
+let exportEpoch=0,exportUrls=[];
+function clearExport(){
+  exportEpoch++;shelf.replaceChildren();
+  exportUrls.forEach(u=>URL.revokeObjectURL(u));exportUrls=[];
+}
+async function exportClips(rows){
+  if(active||busy||!rows.length)return;
+  clearExport();
+  if(rows.length>1&&rows.reduce((n,c)=>n+c.size,0)>200e6){
+    tellGallery('一括書き出しは合計200 MBまでです。選択を減らしてください。');return
+  }
+  const epoch=exportEpoch;
+  tellGallery('書き出しを準備中…');
+  try{
+    const files=[];
+    for(const row of rows){
+      const c=await getClip(row.id);
+      if(epoch!==exportEpoch||active||busy)return;
+      const type=(c.type||c.blob.type||'video/mp4').split(';')[0];
+      const name='DriveGuard-'+new Date(c.start).toISOString().replaceAll(':','-')+'.'+(type.includes('webm')?'webm':'mp4');
+      files.push(new File([c.blob],name,{type}))
+    }
+    function links(){
+      shelf.replaceChildren();
+      files.forEach((file,i)=>{
+        const a=document.createElement('a');a.href=URL.createObjectURL(file);exportUrls.push(a.href);
+        a.download=file.name;a.textContent=(i+1)+'件目を保存';a.style.cssText='padding:12px;color:#67e3c5';shelf.append(a)
+      });
+      tellGallery('保存リンクを順にタップしてください。')
+    }
+    const download=document.createElement('button');download.textContent='個別に保存';download.onclick=links;
+    if(navigator.share&&navigator.canShare?.({files})){
+      const share=document.createElement('button');share.textContent=files.length+'件を共有・保存';
+      share.onclick=async()=>{
+        if(active||busy||epoch!==exportEpoch)return;
+        try{await navigator.share({files});if(epoch===exportEpoch){clearExport();tellGallery('共有画面を閉じました。')}}
+        catch(e){if(epoch===exportEpoch&&e.name!=='AbortError')links()}
+      };
+      shelf.append(share,download);
+      tellGallery('準備完了。共有・保存を押して保存先を選んでください。')
+    }else links();
+  }catch(e){if(epoch===exportEpoch)tellGallery('準備できませんでした。件数を減らすか一覧を更新してください。')}
+}
+batchButton.onclick=()=>exportClips(filteredClips().filter(c=>chosen.has(c.id)).reverse());
+// Decode one visible thumbnail at a time, releasing each video and its URL.
+const thumbQueue=new Map();
+let thumbBusy=false,stopThumb=null;
+const thumbObserver=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
+  for(const entry of entries){
+    const node=entry.target.querySelector('.dgthumb');if(!node)continue;
+    if(entry.isIntersecting&&node.isConnected)thumbQueue.set(node,node.dataset.id);
+    else thumbQueue.delete(node);
+  }
+  pumpThumbs();
+}):null;
+async function pumpThumbs(){
+  if(active||busy||thumbBusy||!thumbQueue.size||document.hidden)return;
+  const [node,id]=thumbQueue.entries().next().value;thumbQueue.delete(node);
+  thumbBusy=true;
+  try{
+    const c=await getClip(id);
+    if(!node.isConnected||active||busy)return;
+    const v=document.createElement('video'),url=URL.createObjectURL(c.blob);
+    try{
+      v.muted=true;v.playsInline=true;v.preload='auto';
+      await new Promise(resolve=>{
+        const finish=()=>{clearTimeout(timer);v.onloadeddata=v.onerror=null;resolve()};
+        const timer=setTimeout(finish,4000);stopThumb=finish;
+        v.onloadeddata=finish;v.onerror=finish;v.src=url+'#t=0.1';v.load();
+      });
+      if(!active&&!busy&&node.isConnected&&v.readyState>=2){
+        const g=node.getContext('2d'),scale=Math.min(node.width/v.videoWidth,node.height/v.videoHeight);
+        const w=scale*v.videoWidth,h=scale*v.videoHeight;
+        g.drawImage(v,(node.width-w)/2,(node.height-h)/2,w,h);node.hidden=false;
+      }
+    }finally{stopThumb=null;v.removeAttribute('src');v.load();URL.revokeObjectURL(url)}
+  }catch{}finally{if(node.parentElement)thumbObserver?.unobserve(node.parentElement);thumbBusy=false;setTimeout(pumpThumbs,30)}
+}
 function updateBulk(){
-  const available=visible.filter(c=>!c.locked);
-  const blocked=active||busy||!db||$('only').checked;
-  $('bulk').hidden=$('only').checked;
-  $('choose').disabled=blocked||!available.length;
-  $('choose').textContent=choosing?'選択を終了':'選んで削除';
+  const rows=filteredClips(),blocked=active||busy||!db;
+  if(blocked){stopThumb?.();thumbQueue.clear();clearExport()}
+  $('bulk').hidden=false;
+  $('choose').disabled=blocked||!rows.length;
+  $('choose').textContent=choosing?'選択を終了':'複数選択';
   $('pickAll').hidden=!choosing;
   $('pickAll').disabled=blocked;
-  $('pickAll').textContent=chosen.size===available.length?'選択解除':'すべて選択';
-  const targets=choosing?available.filter(c=>chosen.has(c.id)):available;
+  $('pickAll').textContent=chosen.size===rows.length?'選択解除':'すべて選択';
+  const targets=rows.filter(c=>!c.locked&&(!choosing||chosen.has(c.id)));
+  $('erase').hidden=$('only').checked;
   $('erase').disabled=blocked||!targets.length;
   $('erase').textContent=(choosing?'選択分を削除':'未保護を全削除')+'（'+targets.length+'件）';
-  $('list').inert=busy&&deleting;
-  $('refresh').disabled=$('only').disabled=deleting;
+  batchButton.hidden=!choosing;
+  batchButton.disabled=blocked||!chosen.size;
+  batchButton.textContent='書き出し（'+chosen.size+'件）';
+  continuous.disabled=blocked||!rows.length;
+  $('list').inert=blocked;
+  $('refresh').disabled=$('only').disabled=blocked;
 }
-let deleting=false;
 function exitSelection(){choosing=false;chosen.clear()}
 function eraseTransaction(ids){
   return new Promise((resolve,reject)=>{
@@ -279,34 +647,80 @@ async function eraseBatch(){
 }
 $('erase').onclick=eraseBatch;
 $('choose').onclick=()=>{
-  choosing=!choosing;chosen.clear();$('notice').textContent='';paint(visible)
+  choosing=!choosing;chosen.clear();tellGallery('');paint(visible)
 };
 $('pickAll').onclick=()=>{
-  const unlocked=visible.filter(c=>!c.locked);
-  chosen=chosen.size===unlocked.length?new Set():new Set(unlocked.map(c=>c.id));
+  const rows=filteredClips();
+  chosen=chosen.size===rows.length?new Set():new Set(rows.map(c=>c.id));
   paint(visible)
 };
+let lastOnly=false;
 async function render(){
   const version=++renderVersion,rows=await all();
   if(version!==renderVersion)return;
-  visible=rows;
-  chosen=new Set(rows.filter(c=>!c.locked&&chosen.has(c.id)).map(c=>c.id));
-  if($('only').checked||!rows.some(c=>!c.locked))exitSelection();
-  paint(rows)
+  visible=rows.sort((a,b)=>b.start-a.start);
+  if(lastOnly!==$('only').checked){exitSelection();closePlayer();lastOnly=$('only').checked}
+  const filtered=filteredClips();
+  chosen=new Set(filtered.filter(c=>chosen.has(c.id)).map(c=>c.id));
+  if(!filtered.length)exitSelection();
+  paint(visible)
 }
 function paint(rows){
-  updateBulk();
-rows.sort((a,b)=>b.start-a.start);$('list').replaceChildren();for(let c of rows){if($('only').checked&&!c.locked)continue;let a=document.createElement('article'),p=document.createElement('p');p.textContent=(c.locked?'🔒 ':'')+new Date(c.start).toLocaleString('ja-JP')+' ・ '+(c.size/1e6).toFixed(1)+'MB';if(choosing&&!c.locked){
- const label=document.createElement('label'),box=document.createElement('input');
- box.type='checkbox';box.checked=chosen.has(c.id);
- box.onchange=()=>{if(box.checked)chosen.add(c.id);else chosen.delete(c.id);updateBulk()};
- label.append(box,p);a.append(label);
-}else a.append(p);
-if(choosing){$('list').append(a);continue}
-let row=document.createElement('div');row.className='row';let btn=(t,f)=>{let b=document.createElement('button');b.textContent=t;b.onclick=()=>Promise.resolve(f()).catch(e=>say(e.message));row.append(b)};btn('再生',async()=>{const full=await getClip(c.id);closePlayer();playingId=c.id;playUrl=URL.createObjectURL(full.blob);$('player').src=playUrl;$('player').hidden=false;$('player').play().catch(()=>{})});btn(c.locked?'保護解除':'保護',async()=>{await serial(async()=>{let fresh=await tx('readonly',s=>s.get(c.id));if(!fresh)return;fresh.locked=!fresh.locked;await put(fresh)});await render();await stats()});btn('書き出し',async()=>{const full=await getClip(c.id);let f=new File([full.blob],`DriveGuard-${new Date(c.start).toISOString().replaceAll(':','-')}.${c.type.includes('mp4')?'mp4':'webm'}`,{type:c.type});if(navigator.canShare?.({files:[f]})){await navigator.share({files:[f]})}else{let u=URL.createObjectURL(f),a=document.createElement('a');a.href=u;a.download=f.name;a.click();setTimeout(()=>URL.revokeObjectURL(u),60000)}});btn('削除',async()=>{if(!confirm('この映像を削除しますか？'))return;await serial(async()=>{let fresh=await tx('readonly',s=>s.get(c.id));if(fresh?.locked&&!confirm('保護済み映像です。本当に削除しますか？'))return;if(playingId===c.id)closePlayer();await remove(c.id)});await render();await stats()});a.append(row);$('list').append(a)}if(!$('list').children.length)$('list').textContent='録画映像はありません'}
+  clearExport();thumbObserver?.disconnect();thumbQueue.clear();stopThumb?.();
+  updateBulk();$('list').replaceChildren();
+  for(const c of rows){
+    if($('only').checked&&!c.locked)continue;
+    const a=document.createElement('article'),p=document.createElement('p');
+    p.textContent=(c.locked?'🔒 ':'')+new Date(c.start).toLocaleString('ja-JP')+' ・ '+(c.size/1e6).toFixed(1)+'MB';
+    const head=document.createElement(choosing?'label':'div');head.className='row';
+    if(choosing){
+      const box=document.createElement('input');
+      box.type='checkbox';box.checked=chosen.has(c.id);
+      box.onchange=()=>{clearExport();if(box.checked)chosen.add(c.id);else chosen.delete(c.id);updateBulk()};
+      head.append(box);
+    }
+    if(thumbObserver){
+      const canvas=document.createElement('canvas');canvas.className='dgthumb';canvas.width=192;canvas.height=108;
+      canvas.dataset.id=c.id;canvas.hidden=true;
+      head.append(canvas);thumbObserver.observe(head);
+
+    }
+    head.append(p);a.append(head);$('list').append(a);
+    if(choosing)continue;
+    const row=document.createElement('div');row.className='row';
+    function button(title,action){
+      const b=document.createElement('button');b.textContent=title;
+      b.onclick=()=>{if(!busy&&!active)Promise.resolve(action()).catch(e=>tellGallery(e.message))};
+      row.append(b)
+    }
+    button('再生',()=>playClips([c.id]));
+    button(c.locked?'保護解除':'保護',async()=>{
+      await serial(()=>tx('readwrite',s=>{
+        const q=s.get(c.id);
+        q.onsuccess=()=>{const current=q.result;if(current&&current.locked===c.locked){current.locked=!current.locked;s.put(current)}};
+      }));
+      await render();await stats()
+    });
+    button('書き出し',()=>{exportClips([c]);$('notice').scrollIntoView?.({block:'nearest'})});
+    button('削除',async()=>{
+      if(!confirm('この映像を削除しますか？'))return;
+      if(c.locked&&!confirm('保護済み映像です。本当に削除しますか？'))return;
+      await serial(()=>tx('readwrite',s=>{
+        const q=s.get(c.id);
+        q.onsuccess=()=>{if(q.result&&q.result.locked===c.locked)s.delete(c.id)};
+      }));
+      if(playingId===c.id)closePlayer();
+      await render();await stats()
+    });
+    a.append(row)
+  }
+  if(!$('list').children.length)$('list').textContent='録画映像はありません'
+}
+
 $('motion').textContent='衝撃検知：録画開始時に許可';
 $('start').onclick=async()=>{
   if(active||busy||!db)return;
+  unlockSound();
   if(!motionReady){
     busy=true;ui();
     try{await motion()}finally{busy=false;ui()}
@@ -320,9 +734,9 @@ const presetKey='dg-preset-10gb-1080-v1';
 let applyPreset=true;
 try{applyPreset=localStorage.getItem(presetKey)!=='done'}catch{}
 for(const id of controls){try{let v=applyPreset && id in preset?preset[id]:localStorage.getItem('dg-'+id);if(v!==null){if($(id).type==='checkbox')$(id).checked=v==='true';else $(id).value=v}}catch{}$(id).onchange=()=>{try{localStorage.setItem('dg-'+id,$(id).type==='checkbox'?$(id).checked:$(id).value)}catch{}showModes();stats().catch(()=>{})}}
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&active)halt('画面切替で録画停止。最終区間の保存は保証されません。')});window.addEventListener('pagehide',()=>{if(active)halt('画面終了で録画停止')});setInterval(()=>{if(active||busy){let n=Math.floor((Date.now()-started)/1000);if(started)$('clock').textContent=[Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(v=>String(v).padStart(2,'0')).join(':')}},1000);
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&active)halt('画面切替で録画停止。最終区間の保存は保証されません。')});window.addEventListener('pagehide',()=>{if(active)halt('画面終了で録画停止')});setInterval(()=>{if(active){let n=Math.floor((Date.now()-started)/1000);if(started)$('clock').textContent=[Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(v=>String(v).padStart(2,'0')).join(':')}},1000);
 showModes();
-let req=indexedDB.open('driveguard-web',1);req.onupgradeneeded=()=>req.result.createObjectStore('clips',{keyPath:'id'});req.onsuccess=async()=>{db=req.result;ui();say('録画開始を押してください。');await stats();await render()};req.onerror=()=>say('端末内保存を利用できません');if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
+let req=indexedDB.open('driveguard-web',1);req.onupgradeneeded=()=>req.result.createObjectStore('clips',{keyPath:'id'});req.onsuccess=async()=>{db=req.result;ui();say('録画開始を押してください。');try{await stats();await render()}catch{warn('保存領域を読み込めません。')}};req.onerror=()=>say('端末内保存を利用できません');if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
 
 if(applyPreset){
   try{
@@ -332,4 +746,5 @@ if(applyPreset){
 }
 
 }
+
 
