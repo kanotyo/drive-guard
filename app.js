@@ -1,12 +1,12 @@
 'use strict';
 // An older cached page may load this script before the new HTML arrives.
-if(!document.getElementById('alertLine')){
+if(!document.getElementById('autoCamera')){
   document.getElementById('status').textContent='更新版を読み込んでいます。';
   const url=new URL(location.href);
-  if(url.searchParams.get('v')!=='6'){url.searchParams.set('v','6');location.replace(url)}
+  if(url.searchParams.get('v')!=='7'){url.searchParams.set('v','7');location.replace(url)}
   else document.getElementById('status').textContent='更新中です。少し待ってから再読み込みしてください。';
 }else{
-const $=id=>document.getElementById(id), controls=['limit','seconds','quality','audio','sensitivity','gps','stamp','night','eco','speedStamp','autoNight','sounds'];
+const $=id=>document.getElementById(id), controls=['limit','seconds','quality','audio','sensitivity','gps','stamp','night','eco','speedStamp','autoNight','sounds','autoCamera'];
 let db,stream,segment,active=false,busy=false,wake=null,started=0,protectUntil=0,lastShock=0,motionReady=false,playUrl=null,playingId=null,queue=Promise.resolve(),errorMessage='',cfg;
 const say=t=>{$('status').textContent=t;$('darkStatus').textContent=t};
 const serial=f=>{const p=queue.then(f);queue=p.catch(()=>{});return p};
@@ -105,7 +105,10 @@ async function stats(){
   $('remaining').textContent='目安　上書きまで '+time(total-used)+' ・ 通常映像の保持 '+time(total-locked);
 }
 
-function ui(){updateBulk(); $('start').disabled=active||busy||!db;$('stop').disabled=!active;$('protect').disabled=!active;controls.forEach(x=>$(x).disabled=active||busy);$('rec').textContent=segment?.r.state==='recording'?'● REC':active?'切替中':'停止';}
+function ui(){updateBulk();
+  $('camera').disabled=active||busy||!db;
+  $('camera').textContent=opening?'カメラの起動を中止':idleStream?'カメラをオフ':'カメラをオン';
+  $('start').disabled=active||busy||!db||!!opening;$('stop').disabled=!active;$('protect').disabled=!active;controls.forEach(x=>$(x).disabled=active||busy);$('rec').textContent=segment?.r.state==='recording'?'● REC':active?'切替中':'停止';}
 function mime(){return ['video/mp4','video/webm;codecs=vp8,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))}
 let audioCtx,wakeTimer;
 function warn(text){
@@ -270,7 +273,7 @@ function startGPS(){
   unavailable('測位中');
   try{
     geoId=navigator.geolocation.watchPosition(({coords:c,timestamp})=>{
-      if(token!==geoToken||!active)return;
+      if(token!==geoToken||document.hidden)return;
       const age=Date.now()-timestamp;
       if(!Number.isFinite(age)||age<0||age>=5000)return unavailable('測位待ち');
       clearTimeout(geoTimer);
@@ -300,7 +303,7 @@ function showModes(){
     checked('speedStamp')?(checked('gps')?'速度記録オン':'速度記録にはGPSが必要'):'',
     night?(pipeline?.nightApplied?'夜間補正中':'夜間プレビュー'):checked('autoNight')?'夜間自動・昼間':''
   ].filter(Boolean).join(' ・ ');
-  if(!active)stopGPS();
+  if(!active&&geoId===null)stopGPS();
 }
 function prepareVideo(){
   pipeline=createStamp($('preview'),raw,checked('eco')?15:30,()=>{
@@ -336,6 +339,56 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&!document.fullscreenElement&&document.body.classList.contains('cinema'))setCinema(false);
 });
 
+let idleStream=null,opening=null,idleKey='',resumePreview=false,resumeGps=false;
+function cameraOptions(quality,fps){
+  const wide=window.innerWidth>window.innerHeight,long=Math.round(quality*16/9);
+  return {facingMode:{ideal:'environment'},width:{ideal:wide?long:quality},height:{ideal:wide?quality:long},frameRate:{ideal:fps,max:fps}}
+}
+function closeIdle(){
+  opening=null;
+  const old=idleStream;idleStream=null;
+  if(old&&$('preview').srcObject===old)$('preview').srcObject=null;
+  old?.getTracks().forEach(track=>track.stop());
+  document.body.classList.remove('previewing');
+}
+async function openIdle(){
+  if(!db||document.hidden||busy||active||idleStream||opening)return;
+  const token=opening={};ui();say('カメラを起動中…');
+  try{
+    const eco=checked('eco'),quality=eco?720:Number($('quality').value),fps=eco?15:30;
+    if(!navigator.mediaDevices?.getUserMedia)throw Error();
+    const media=await navigator.mediaDevices.getUserMedia({video:cameraOptions(quality,fps),audio:false});
+    if(token!==opening||document.hidden||busy||active){media.getTracks().forEach(t=>t.stop());return}
+    idleStream=media;idleKey=quality+'-'+fps;
+    const v=$('preview');v.srcObject=media;
+    for(const track of media.getTracks())track.addEventListener('ended',()=>{
+      if(idleStream===media){closeIdle();ui();say('カメラが停止しました。カメラをオンにしてください。')}
+    });
+    await v.play();
+    if(opening!==token)return;
+    document.body.classList.add('previewing');
+    say('プレビュー中。録画は始まっていません。')
+  }catch{
+    if(opening===token){closeIdle();say('カメラの許可を確認し「カメラをオン」で再試行してください。')}
+  }finally{if(opening===token)opening=null;ui()}
+}
+$('camera').onclick=()=>{
+  if(active||busy)return;
+  if(opening||idleStream){closeIdle();ui();say('カメラを停止しました。')}
+  else openIdle()
+};
+function resumeIdle(){
+  if(document.hidden||!db||active||busy)return;
+  if(resumeGps&&checked('gps'))startGPS();
+  if(resumePreview)openIdle();
+  resumePreview=resumeGps=false;
+}
+function suspendIdle(){
+  if(active||segment)return;
+  resumePreview=resumePreview||!!opening||!!idleStream;
+  resumeGps=resumeGps||geoId!==null;
+  closeIdle();stopGPS();ui()
+}
 async function begin(){
   if(active||busy)return;
   busy=true;ui();errorMessage='';warn('');lastCut=0;started=0;
@@ -345,14 +398,15 @@ async function begin(){
     cfg={seconds:Number($('seconds').value),quality:eco?720:Number($('quality').value),audio:checked('audio')};
     closePlayer();
     await navigator.storage?.persist?.().catch(()=>false);
-    const short=cfg.quality,long=Math.round(short*16/9);
-    const landscape=window.innerWidth>window.innerHeight;
-    raw=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},
-      width:{ideal:landscape?long:short},height:{ideal:landscape?short:long},
-      frameRate:{ideal:fps,max:fps}},audio:cfg.audio});
+    if(!cfg.audio&&idleStream?.active&&idleKey===cfg.quality+'-'+fps){
+      raw=idleStream;idleStream=null;document.body.classList.remove('previewing')
+    }else{
+      closeIdle();
+      raw=await navigator.mediaDevices.getUserMedia({video:cameraOptions(cfg.quality,fps),audio:cfg.audio})
+    }
     stream=null;
     const preview=$('preview');
-    preview.srcObject=raw;
+    if(preview.srcObject!==raw)preview.srcObject=raw;
     for(const t of raw.getTracks())t.addEventListener('ended',()=>{if(active&&raw?.getTracks().includes(t))halt('カメラまたはマイクが中断されました')});
     await preview.play();
     if(!preview.videoWidth||!preview.videoHeight)await new Promise(resolve=>{
@@ -364,7 +418,7 @@ async function begin(){
     prepareVideo();
     active=true;started=Date.now();protectUntil=0;
     newSegment();
-    showModes();startGPS();tone('start');if(!awake)warn(wakeAlert);
+    showModes();if(geoId===null)startGPS();tone('start');if(!awake)warn(wakeAlert);
     say(awake?'録画中。画面を開いたままにしてください。':'録画中。画面ロックに注意してください。');
   }catch(e){if(active)halt('開始できません：'+e.message);else{segment=null;releaseMedia();say('開始できません：'+e.message);warn('録画を開始できませんでした。');tone('error')}}
   finally{if(!segment&&!pending||active)busy=false;ui()}
@@ -733,10 +787,17 @@ const preset={limit:'10',quality:'1080',seconds:'60',audio:'false'};
 const presetKey='dg-preset-10gb-1080-v1';
 let applyPreset=true;
 try{applyPreset=localStorage.getItem(presetKey)!=='done'}catch{}
-for(const id of controls){try{let v=applyPreset && id in preset?preset[id]:localStorage.getItem('dg-'+id);if(v!==null){if($(id).type==='checkbox')$(id).checked=v==='true';else $(id).value=v}}catch{}$(id).onchange=()=>{try{localStorage.setItem('dg-'+id,$(id).type==='checkbox'?$(id).checked:$(id).value)}catch{}showModes();stats().catch(()=>{})}}
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&active)halt('画面切替で録画停止。最終区間の保存は保証されません。')});window.addEventListener('pagehide',()=>{if(active)halt('画面終了で録画停止')});setInterval(()=>{if(active){let n=Math.floor((Date.now()-started)/1000);if(started)$('clock').textContent=[Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(v=>String(v).padStart(2,'0')).join(':')}},1000);
+try{
+  if(localStorage.getItem('dg-launch-v22')!=='done'){
+    localStorage.setItem('dg-gps','true');localStorage.setItem('dg-launch-v22','done')
+  }
+}catch{}
+for(const id of controls){try{let v=applyPreset && id in preset?preset[id]:localStorage.getItem('dg-'+id);if(v!==null){if($(id).type==='checkbox')$(id).checked=v==='true';else $(id).value=v}}catch{}$(id).onchange=()=>{try{localStorage.setItem('dg-'+id,$(id).type==='checkbox'?$(id).checked:$(id).value)}catch{}if(id==='gps'||id==='eco')startGPS();
+if(id==='autoCamera'){if(checked(id))openIdle();else{closeIdle();ui();say('カメラの自動起動はオフです。')}}
+showModes();stats().catch(()=>{})}}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){resumeIdle();return}if(!active){suspendIdle();return}halt('画面切替で録画停止。最終区間の保存は保証されません。')});window.addEventListener('pageshow',resumeIdle);window.addEventListener('pagehide',()=>{if(active)halt('画面終了で録画停止');else suspendIdle()});setInterval(()=>{if(active){let n=Math.floor((Date.now()-started)/1000);if(started)$('clock').textContent=[Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(v=>String(v).padStart(2,'0')).join(':')}},1000);
 showModes();
-let req=indexedDB.open('driveguard-web',1);req.onupgradeneeded=()=>req.result.createObjectStore('clips',{keyPath:'id'});req.onsuccess=async()=>{db=req.result;ui();say('録画開始を押してください。');try{await stats();await render()}catch{warn('保存領域を読み込めません。')}};req.onerror=()=>say('端末内保存を利用できません');if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
+let req=indexedDB.open('driveguard-web',1);req.onupgradeneeded=()=>req.result.createObjectStore('clips',{keyPath:'id'});req.onsuccess=async()=>{db=req.result;ui();say('録画開始を押してください。');resumeGps=checked('gps');resumePreview=checked('autoCamera');resumeIdle();try{await stats();await render()}catch{warn('保存領域を読み込めません。')}};req.onerror=()=>say('端末内保存を利用できません');if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
 
 if(applyPreset){
   try{
@@ -746,5 +807,6 @@ if(applyPreset){
 }
 
 }
+
 
 
