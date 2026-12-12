@@ -1,12 +1,12 @@
 'use strict';
 // An older cached page may load this script before the new HTML arrives.
-if(!document.getElementById('autoCamera')){
+if(!document.getElementById('matchView')){
   document.getElementById('status').textContent='更新版を読み込んでいます。';
   const url=new URL(location.href);
-  if(url.searchParams.get('v')!=='7'){url.searchParams.set('v','7');location.replace(url)}
+  if(url.searchParams.get('v')!=='8'){url.searchParams.set('v','8');location.replace(url)}
   else document.getElementById('status').textContent='更新中です。少し待ってから再読み込みしてください。';
 }else{
-const $=id=>document.getElementById(id), controls=['limit','seconds','quality','audio','sensitivity','gps','stamp','night','eco','speedStamp','autoNight','sounds','autoCamera'];
+const $=id=>document.getElementById(id), controls=['limit','seconds','quality','audio','sensitivity','gps','stamp','night','eco','speedStamp','autoNight','sounds','autoCamera','matchView'];
 let db,stream,segment,active=false,busy=false,wake=null,started=0,protectUntil=0,lastShock=0,motionReady=false,playUrl=null,playingId=null,queue=Promise.resolve(),errorMessage='',cfg;
 const say=t=>{$('status').textContent=t;$('darkStatus').textContent=t};
 const serial=f=>{const p=queue.then(f);queue=p.catch(()=>{});return p};
@@ -151,6 +151,17 @@ async function lockWake(retry=false){
   }catch{return false}
 }
 
+// Only pixels available in both sensor orientations can be shared.
+function cropWidth(vw,vh){
+  return $('matchView').checked?Math.min(vw,vh):Math.min(vw,vh*16/9)
+}
+function alignPreview(){
+  const v=$('preview'),w=v.videoWidth,h=v.videoHeight;
+  const scale=w&&h?Math.min(w,h*16/9)/cropWidth(w,h):1;
+  const transform='scale('+scale+')';
+  if(v.style.transform!==transform)v.style.transform=transform
+}
+for(const name of ['loadedmetadata','resize','playing'])$('preview').addEventListener(name,alignPreview);
 function createStamp(video, rawStream, fps, onFailure, night=false, burn=true) {
   const overlaySpeed=checked('gps')&&checked('speedStamp');
   const canvas=document.createElement('canvas');
@@ -175,7 +186,7 @@ function createStamp(video, rawStream, fps, onFailure, night=false, burn=true) {
   function draw(){
     const vw=video.videoWidth,vh=video.videoHeight;
     if(!vw||!vh||video.readyState<2)return false;
-    const sw=Math.min(vw,vh*16/9),sh=sw*9/16;
+    const sw=cropWidth(vw,vh),sh=sw*9/16;
     const nightApplied=night&&filterSupported;
     if(nightApplied)ctx.filter='brightness(1.25)';
     ctx.drawImage(video,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,w,h);
@@ -292,12 +303,14 @@ function isNightMode(){
 }
 let displayedNight=null;
 function showModes(){
+  alignPreview();
   const eco=checked('eco'),night=isNightMode();
   displayedNight=night;
   pipeline?.setNight(night);
   $('preview').style.filter=night?'brightness(1.25)':'none';
   $('battery').textContent=eco?'省電力 720p / 15fps':'標準';
   $('featureStatus').textContent=[
+    checked('matchView')?'縦横共通画角':'広角優先',
     active?'横長 16:9 ・ '+cfg.quality+'p':'横長 16:9',
     checked('stamp')?(pipeline?'16:9映像処理中':active?'16:9映像処理不可':'日時オン'):'日時オフ',
     checked('speedStamp')?(checked('gps')?'速度記録オン':'速度記録にはGPSが必要'):'',
@@ -317,7 +330,7 @@ setInterval(()=>{
   if(!document.hidden&&checked('autoNight')&&displayedNight!==isNightMode())showModes();
 },1000);
 function setCinema(enabled){
-  document.body.classList.toggle('cinema',enabled);
+  document.body.classList.toggle('cinema',enabled);alignPreview();
   $('full').textContent=enabled?'元に戻す':'全画面';
   $('full').setAttribute('aria-pressed',String(enabled));
   if(enabled)window.scrollTo(0,0);
@@ -339,6 +352,15 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&!document.fullscreenElement&&document.body.classList.contains('cinema'))setCinema(false);
 });
 
+const watchedMedia=new WeakSet();
+function watchMedia(media){
+  if(watchedMedia.has(media))return;
+  watchedMedia.add(media);
+  for(const track of media.getTracks())track.addEventListener('ended',()=>{
+    if(active&&raw===media)halt('カメラまたはマイクが中断されました');
+    else if(idleStream===media){closeIdle();ui();say('カメラが停止しました。カメラをオンにしてください。')}
+  })
+}
 let idleStream=null,opening=null,idleKey='',resumePreview=false,resumeGps=false;
 function cameraOptions(quality,fps){
   const wide=window.innerWidth>window.innerHeight,long=Math.round(quality*16/9);
@@ -361,10 +383,8 @@ async function openIdle(){
     if(token!==opening||document.hidden||busy||active){media.getTracks().forEach(t=>t.stop());return}
     idleStream=media;idleKey=quality+'-'+fps;
     const v=$('preview');v.srcObject=media;
-    for(const track of media.getTracks())track.addEventListener('ended',()=>{
-      if(idleStream===media){closeIdle();ui();say('カメラが停止しました。カメラをオンにしてください。')}
-    });
-    await v.play();
+    watchMedia(media);
+    await v.play();alignPreview();
     if(opening!==token)return;
     document.body.classList.add('previewing');
     say('プレビュー中。録画は始まっていません。')
@@ -407,8 +427,8 @@ async function begin(){
     stream=null;
     const preview=$('preview');
     if(preview.srcObject!==raw)preview.srcObject=raw;
-    for(const t of raw.getTracks())t.addEventListener('ended',()=>{if(active&&raw?.getTracks().includes(t))halt('カメラまたはマイクが中断されました')});
-    await preview.play();
+    watchMedia(raw);
+    await preview.play();alignPreview();
     if(!preview.videoWidth||!preview.videoHeight)await new Promise(resolve=>{
       const done=()=>{preview.removeEventListener('resize',done);resolve()};
       preview.addEventListener('resize',done);setTimeout(done,900)
@@ -456,7 +476,7 @@ async function finishSegment(s){
   if(active){
     try{newSegment()}catch{halt('次の録画を開始できません。直前の映像を確認してください。')}
   }
-  if(!active)releaseMedia();
+  if(!active)releaseMedia(!errorMessage);
   try{
     const blob=new Blob(s.parts,{type:s.r.mimeType||s.parts[0]?.type||'video/mp4'});
     s.parts=[];
@@ -469,10 +489,16 @@ async function finishSegment(s){
   }catch(e){halt('保存失敗。未保存の区間があります。'+e.message)}
   finally{pending--;await settle()}
 }
-function releaseMedia(){
+function releaseMedia(keep=false){
   stopGPS();pipeline?.stop();pipeline=null;
-  raw?.getTracks().forEach(t=>t.stop());raw=null;stream=null;
-  $('preview').srcObject=null;
+  if(keep&&checked('autoCamera')&&!document.hidden&&raw?.active&&!cfg.audio){
+    idleStream=raw;idleKey=cfg.quality+'-'+(checked('eco')?15:30);
+    document.body.classList.add('previewing')
+  }else{
+    raw?.getTracks().forEach(t=>t.stop());
+    $('preview').srcObject=null
+  }
+  raw=null;stream=null;
   const old=wake;wake=null;old?.release().catch(()=>{});
   clearTimeout(wakeTimer);showModes()
 }
@@ -482,7 +508,7 @@ async function settle(){
   try{
     await queue;
     await Promise.all([render(),stats()]);
-    if(!errorMessage)say('録画を保存しました。')
+    if(!errorMessage)say(idleStream?'保存完了。カメラはオンです（未録画）。':'録画を保存しました。')
   }catch{warn('一覧を取得できません。保存状態を確認してください。')}
   finally{busy=false;finalizing=false;ui()}
 }
@@ -807,6 +833,7 @@ if(applyPreset){
 }
 
 }
+
 
 
 
