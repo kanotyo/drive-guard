@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#091017">
 <link rel="manifest" href="manifest.json?v=3">
 <link rel="apple-touch-icon" href="icon.png">
-<title>Drive Guard 2.3</title>
+<title>Drive Guard 2.4</title>
 <style>
 :root{color-scheme:dark;--ink:#f1f6f9;--muted:#b4c2d1;--line:#2a3946;--mint:#67e3c5;--panel:#121d27}
 *{box-sizing:border-box}
@@ -152,14 +152,16 @@ body.cinema{padding:0;max-width:none}
  .cinema .control button,.cinema #start,.cinema #stop,.cinema #protect,.cinema #full{font-size:clamp(14px,2.2vw,17px)}
 }
 @media(max-width:355px){.version{font-size:12px;padding-inline:4px}h1{gap:5px}}
+#output16{position:absolute;inset:0;display:block;width:100%;height:100%;background:black}
+#adjust label{flex-wrap:wrap}#adjust input{width:100%;min-height:38px}
 </style>
 </head>
 <body>
-<header><h1><svg width="28" height="31" viewBox="0 0 28 31" fill="none" stroke="#67e3c5" stroke-width="2.2" aria-hidden="true"><path d="M14 2 26 6v8q0 9-12 15Q2 23 2 14V6Z"/><circle cx="14" cy="14" r="6"/><circle cx="14" cy="14" r="1.5" fill="#67e3c5"/></svg>DRIVE GUARD <span class="version">2.3</span></h1><strong id="rec">停止</strong></header>
+<header><h1><svg width="28" height="31" viewBox="0 0 28 31" fill="none" stroke="#67e3c5" stroke-width="2.2" aria-hidden="true"><path d="M14 2 26 6v8q0 9-12 15Q2 23 2 14V6Z"/><circle cx="14" cy="14" r="6"/><circle cx="14" cy="14" r="1.5" fill="#67e3c5"/></svg>DRIVE GUARD <span class="version">2.4</span></h1><strong id="rec">停止</strong></header>
 <main>
 <div class="monitor">
 <div class="finder">
-<div id="frame16"><video id="preview" autoplay muted playsinline aria-label="カメラ映像"></video></div>
+<div id="frame16"><video id="preview" autoplay muted playsinline aria-label="カメラ映像"></video><canvas id="output16" width="960" height="540" aria-label="録画範囲"></canvas></div>
 <div class="standby" aria-hidden="true"><svg width="54" height="42" viewBox="0 0 54 42" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="2"><rect x="3" y="5" width="33" height="32" rx="8"/><path d="M36 16 51 9v24l-15-7Z"/><circle cx="19" cy="21" r="7" stroke="#67e3c5"/></svg>カメラ待機中</div>
 <div class="telemetry"><div id="clock" aria-label="録画時間">00:00:00</div><div class="meter"><span id="speed">—</span> <small>km/h</small></div></div>
 <div id="coords"></div>
@@ -181,6 +183,7 @@ body.cinema{padding:0;max-width:none}
 <label>録画区間（秒）<select id="seconds"><option>30</option><option selected>60</option><option>180</option></select></label>
 <label>縦横の画角をそろえる<input type="checkbox" id="matchView" checked></label>
 <small>オンでは縦持ちと横持ちで共通の中央部分を使います。左右を広く撮るにはオフにして横持ちにしてください。</small>
+<div id="adjust"><small>差が残るときは、停車中に広く映る向きだけ倍率を上げてください。初期値はどちらも1.00倍です。</small><label>縦持ちの倍率<output id="portraitZoomValue">1.00×</output><input id="portraitZoom" type="range" min="100" max="200" step="1" value="100"></label><label>横持ちの倍率<output id="landscapeZoomValue">1.00×</output><input id="landscapeZoom" type="range" min="100" max="200" step="1" value="100"></label></div>
 <label>画質<select id="quality"><option value="720">720p</option><option value="1080" selected>1080p</option></select></label>
 <label>音声<input type="checkbox" id="audio"></label>
 <label>開始・停止・警告の通知音<input type="checkbox" id="sounds"></label>
@@ -204,8 +207,9 @@ body.cinema{padding:0;max-width:none}
 <section class="panel"><div class="line"><h2>録画一覧</h2><button id="refresh">一覧更新</button><label>保護のみ<input type="checkbox" id="only"></label></div><div id="bulk" class="row"><button id="choose" disabled>選んで削除</button><button id="pickAll" hidden>すべて選択</button><button id="erase" disabled>未保護を全削除</button><small>保護済みの映像は残ります。録画停止後に操作できます。</small></div><p id="notice" role="status"></p><video id="player" controls playsinline hidden></video><div id="list"></div></section>
 <footer>停車中に操作してください。画面ロックやアプリの切り替えで録画が中断します。端末内のデータはOSにより削除される場合があります。重要な映像は書き出してください。</footer>
 <div id="shade" hidden><p>画面減光モード</p><p id="darkStatus"></p><button id="undim">通常表示に戻す</button></div>
-<script src="app.js?v=8"></script>
+<script src="app.js?v=9"></script>
 </body></html>
+
 
 
 
