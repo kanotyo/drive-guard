@@ -86,6 +86,19 @@ main{grid-template-columns:minmax(0,1.45fr) minmax(245px,1fr);gap:14px;align-ite
 #usage,#status,#featureStatus,#battery{font-size:14px}
 }
 @media(max-width:355px){body{padding-inline:10px}h1{font-size:16px}.aux button{font-size:14px}}
+#bulk{margin:12px 0}#bulk button{flex:auto}#bulk small{width:100%}
+#erase{color:#ffb6b0;border:1px solid #87494a}
+#list label{justify-content:flex-start;padding:6px;gap:12px}
+#list label:has(:checked){background:#12382d;border-radius:10px}
+#list label p{margin:0}
+#list input[type=checkbox]{appearance:auto;accent-color:var(--mint);width:26px;height:26px}
+#list input:before{display:none}
+#notice{color:var(--mint)}
+#player{max-height:75svh}
+@media(orientation:landscape) and (min-width:540px){
+#preview{height:clamp(155px,calc(100svh - 72px - env(safe-area-inset-bottom)),520px)}
+.monitor{top:max(5px,env(safe-area-inset-top))}
+}
 </style>
 </head>
 <body>
@@ -125,8 +138,8 @@ main{grid-template-columns:minmax(0,1.45fr) minmax(245px,1fr);gap:14px;align-ite
 <small>画質設定に優先して720p・15fpsを目標に録画し、処理負荷を抑えます。</small>
 <small>設定は停車中に録画を止めて変更してください。実際の画質や保存容量は端末により異なります。</small>
 </details>
-<section class="panel"><div class="line"><h2>録画一覧</h2><button id="refresh">一覧更新</button><label>保護のみ<input type="checkbox" id="only"></label></div><video id="player" controls playsinline hidden></video><div id="list"></div></section>
-<footer>停車中に操作してください。画面ロックやアプリの切り替えで録画が中断します。端末内のデータはOSにより削除される場合があります。重要な映像は書き出してください。</footer>
+<section class="panel"><div class="line"><h2>録画一覧</h2><button id="refresh">一覧更新</button><label>保護のみ<input type="checkbox" id="only"></label></div><div id="bulk" class="row"><button id="choose" disabled>選んで削除</button><button id="pickAll" hidden>すべて選択</button><button id="erase" disabled>未保護を全削除</button><small>保護済みの映像は残ります。録画停止後に操作できます。</small></div><p id="notice" role="status"></p><video id="player" controls playsinline hidden></video><div id="list"></div></section>
+<footer>横向きで撮るときは画面の回転ロックを解除してから録画を開始してください。録画中に縦横を切り替えると映像を分割し、一瞬途切れる場合があります。停車中に操作してください。画面ロックやアプリの切り替えで録画が中断します。端末内のデータはOSにより削除される場合があります。重要な映像は書き出してください。</footer>
 <div id="shade" hidden><p>画面減光モード</p><p id="darkStatus"></p><button id="undim">通常表示に戻す</button></div>
-<script src="app.js?v=3"></script>
+<script src="app.js?v=4"></script>
 </body></html>
