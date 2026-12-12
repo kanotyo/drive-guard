@@ -1,3 +1,132 @@
-<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#101b2b"><link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon.png"><title>Drive Guard</title><style>
-*{box-sizing:border-box}body{margin:0;background:#101b2b;color:#eaf0f8;font:16px system-ui,sans-serif;padding: max(16px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom));max-width:650px;margin:auto}header{display:flex;justify-content:space-between;align-items:center}h1{font-size:20px}video{width:100%;background:#05080e;border-radius:12px;max-height:45vh;object-fit:contain}button,select{font:inherit;color:inherit;background:#24364d;border:1px solid #496078;border-radius:10px;padding:12px;min-height:44px}button:disabled{opacity:.4}button{cursor:pointer}#protect{background:#a86a13;width:100%;font-weight:700}#start,#stop{flex:1}#stop{background:#792d39}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.panel{background:#18283a;border-radius:12px;padding:12px;margin:12px 0}label{display:flex;justify-content:space-between;align-items:center;margin:8px 0}progress{width:100%;accent-color:#72a9df}small{color:#afc0d1}#status{color:#f4c77d;white-space:pre-wrap}#rec{color:#ff7777}#shade{position:fixed;inset:0;background:#000;color:#aaa;z-index:10;display:grid;place-content:center;text-align:center}#shade[hidden]{display:none}article{border-top:1px solid #425064;padding:12px 0}article p{margin:4px 0}#player[hidden]{display:none}button:focus-visible{outline:3px solid white}
-</style></head><body><header><h1>◉ DRIVE GUARD</h1><strong id="rec">停止</strong></header><video id="preview" autoplay muted playsinline></video><p id="status" role="status">初期化中</p><div class="panel"><div id="clock">00:00:00</div><progress id="bar" value="0" max="1"></progress><small id="usage">容量確認中</small></div><div class="row"><button id="start" disabled>録画開始</button><button id="stop" disabled>録画停止</button></div><p><button id="protect" disabled>🔒 重要映像を保護</button></p><div class="row"><button id="motion">衝撃検知を有効化</button><button id="dim">画面を暗く</button></div><details class="panel"><summary>設定</summary><label>保存上限 <select id="limit"><option value="0.5">500MB</option><option value="1">1GB</option><option value="2">2GB</option><option value="5">5GB</option><option value="10" selected>10GB</option><option value="20">20GB</option></select></label><label>録画区間 <select id="seconds"><option>30</option><option selected>60</option><option>180</option></select>秒</label><label>画質 <select id="quality"><option value="720">720p</option><option value="1080" selected>1080p</option></select></label><label>音声 <input type="checkbox" id="audio"></label><label>衝撃感度 <select id="sensitivity"><option value="1.5">高</option><option value="2.5" selected>中</option><option value="4">低</option></select></label><small>設定は録画停止中に変更してください。実際の画質・容量は端末に依存します。</small></details><section class="panel"><h2>録画一覧</h2><button id="refresh">一覧更新</button> <label>保護のみ <input type="checkbox" id="only"></label><video id="player" controls playsinline hidden></video><div id="list"></div></section><small>試作版。画面をロック・アプリ切替すると録画が中断します。端末内データはOSによって削除される可能性があります。重要映像は書き出してください。運転中は操作しないでください。</small><div id="shade" hidden><p>画面減光モード（録画状態は下記）</p><p id="darkStatus"></p><button id="undim">通常表示に戻す</button></div><script src="app.js?v=2"></script></body></html>
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#091017">
+<link rel="manifest" href="manifest.json?v=3">
+<link rel="apple-touch-icon" href="icon.png">
+<title>Drive Guard</title>
+<style>
+:root{color-scheme:dark;--ink:#f1f6f9;--muted:#b4c2d1;--line:#2a3946;--mint:#67e3c5;--panel:#121d27}
+*{box-sizing:border-box}
+body{margin:auto;max-width:1040px;padding:max(12px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) max(30px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));background:#091017;color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;overflow-wrap:anywhere}
+header,h1,.line,.row,label,.telemetry{display:flex;align-items:center;gap:8px}
+header,.line,label,.telemetry{justify-content:space-between}
+h1,h2,p{margin:0}
+header{min-height:42px;margin-bottom:10px}
+h1{font-size:18px;letter-spacing:.065em;font-weight:780}
+h2,summary{font-size:18px;font-weight:700}
+#rec{font-size:15px;border-radius:7px;padding:3px 11px;background:#1a2732;color:var(--muted)}
+body:has(#stop:enabled) #rec{color:#ff9d99;background:#3a1b23}
+main,.control,.monitor{display:grid;gap:12px;min-width:0;align-content:start}
+.finder{position:relative;overflow:hidden;border-radius:16px;border:1px solid #304250;background:#020509}
+video{display:block;width:100%;background:#020509;object-fit:contain}
+#preview{height:clamp(166px,31svh,420px)}
+#player{max-height:60svh;margin-top:12px}
+[hidden]{display:none!important}
+.standby{display:none;background:radial-gradient(ellipse at center,#17303b 0%,#0b1721 65%,#081019);position:absolute;inset:0;color:#b3c9d2;place-content:center;justify-items:center;gap:10px;font-size:15px}
+body:has(#stop:disabled) .standby{display:grid}
+.standby:after{content:"";position:absolute;inset:16px;--tick:linear-gradient(#598085,#598085);background:var(--tick) top left,var(--tick) top right,var(--tick) bottom left,var(--tick) bottom right,var(--tick) left top,var(--tick) right top,var(--tick) left bottom,var(--tick) right bottom;background-repeat:no-repeat;background-size:18px 2px,18px 2px,18px 2px,18px 2px,2px 18px,2px 18px,2px 18px,2px 18px}
+.telemetry{padding:9px 14px;background:#101d28;gap:12px;font-variant-numeric:tabular-nums}
+#clock,#speed{font-size:clamp(23px,6.8vw,32px);font-weight:640;line-height:1.2;letter-spacing:.025em}
+#speed{color:var(--mint)}
+.meter{white-space:nowrap}
+#coords{padding:0 14px 8px;background:#101d28;color:var(--muted);font-size:15px}
+#coords:empty,#featureStatus:empty,#battery:empty{display:none}
+#featureStatus,#battery,small,footer{font-size:15px;color:var(--muted)}
+#status{white-space:pre-wrap;color:#d9e8ef}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px;margin-top:14px}
+.row,.line{flex-wrap:wrap}
+button,select{font:inherit;color:inherit;background:#1b2b38;border:1px solid #374b5b;border-radius:12px;min-height:46px;padding:9px 12px;touch-action:manipulation;cursor:pointer}
+button{font-weight:600}
+button:disabled{cursor:default;color:#94a3b0;background:#121c25;border-color:#253441}
+button:enabled:active{filter:brightness(1.2)}
+:focus-visible{outline:3px solid #fff;outline-offset:3px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+#start,#stop{font-size:18px;min-height:55px;font-weight:720}
+#start:enabled{background:var(--mint);border-color:var(--mint);color:#09271f}
+#stop:enabled{background:#ff786f;border-color:#ff786f;color:#301314}
+#start:before,#stop:before{display:inline-block;content:"";background:currentColor;width:12px;height:12px;margin-right:7px;border-radius:50%}
+#stop:before{border-radius:2px}
+#protect:enabled{color:#ffd28c;background:#352a1d;border-color:#876532}
+.aux{display:grid;grid-template-columns:1.7fr 1fr;gap:8px}
+.aux button{font-size:15px;padding:8px 5px}
+progress{width:100%;display:block;accent-color:var(--mint);height:8px;margin:2px 0 5px}
+summary{padding:10px 0;cursor:pointer}
+details.panel{padding-block:4px}
+details[open]{padding-bottom:16px}
+details label{min-height:58px;border-top:1px solid var(--line);padding:6px 0}
+details small{display:block;margin:0 0 10px}
+label{min-height:44px;cursor:pointer}
+select{min-width:100px}
+input[type=checkbox]{appearance:none;margin:0;flex:none;width:46px;height:28px;background:#394b5a;border-radius:16px;padding:3px;cursor:pointer}
+input[type=checkbox]:before{content:"";display:block;width:22px;height:22px;border-radius:50%;background:white}
+input[type=checkbox]:checked{background:var(--mint)}
+input[type=checkbox]:checked:before{transform:translateX(18px);background:#12382d}
+input:disabled,select:disabled{opacity:.6}
+#list{margin-top:10px;color:var(--muted)}
+article{border-top:1px solid var(--line);padding:12px 0}
+article p{margin-bottom:8px;font-variant-numeric:tabular-nums}
+article button{flex:auto}
+article button:last-child{color:#ffa7a1}
+footer{margin:16px 2px}
+#shade{position:fixed;inset:0;background:#000;color:#aaa;z-index:10;display:grid;place-content:center;gap:20px;text-align:center;padding:22px;overflow:auto}
+@media(orientation:landscape) and (min-width:540px){
+body{padding-top:max(5px,env(safe-area-inset-top))}
+header{min-height:34px;margin-bottom:6px}
+main{grid-template-columns:minmax(0,1.45fr) minmax(245px,1fr);gap:14px;align-items:start}
+.monitor{position:sticky;top:6px}
+#preview{height:clamp(145px,calc(100svh - 135px - env(safe-area-inset-bottom)),490px)}
+.telemetry{padding:6px 12px}
+#clock,#speed{font-size:23px}
+.control{gap:7px}
+#start,#stop{font-size:17px;min-height:47px}
+.aux button{font-size:14px}
+#usage,#status,#featureStatus,#battery{font-size:14px}
+}
+@media(max-width:355px){body{padding-inline:10px}h1{font-size:16px}.aux button{font-size:14px}}
+</style>
+</head>
+<body>
+<header><h1><svg width="28" height="31" viewBox="0 0 28 31" fill="none" stroke="#67e3c5" stroke-width="2.2" aria-hidden="true"><path d="M14 2 26 6v8q0 9-12 15Q2 23 2 14V6Z"/><circle cx="14" cy="14" r="6"/><circle cx="14" cy="14" r="1.5" fill="#67e3c5"/></svg>DRIVE GUARD</h1><strong id="rec">停止</strong></header>
+<main>
+<div class="monitor">
+<div class="finder">
+<video id="preview" autoplay muted playsinline aria-label="カメラ映像"></video>
+<div class="standby" aria-hidden="true"><svg width="54" height="42" viewBox="0 0 54 42" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="2"><rect x="3" y="5" width="33" height="32" rx="8"/><path d="M36 16 51 9v24l-15-7Z"/><circle cx="19" cy="21" r="7" stroke="#67e3c5"/></svg>カメラ待機中</div>
+<div class="telemetry"><div id="clock" aria-label="録画時間">00:00:00</div><div class="meter"><span id="speed">—</span> <small>km/h</small></div></div>
+<div id="coords"></div>
+</div>
+</div>
+<div class="control">
+<p id="status" role="status">初期化中</p>
+<div class="pair"><button id="start" disabled>録画開始</button><button id="stop" disabled>録画停止</button></div>
+<button id="protect" disabled>重要映像を保護</button>
+<div class="aux"><button id="motion">衝撃検知を有効化</button><button id="dim">画面を暗く</button></div>
+<p id="featureStatus"></p>
+<div><progress id="bar" aria-label="保存容量の使用率" value="0" max="1"></progress><small id="usage">容量確認中</small></div>
+<p id="battery"></p>
+</div>
+</main>
+<details class="panel"><summary>設定</summary>
+<label>保存上限<select id="limit"><option value="0.5">500MB</option><option value="1">1GB</option><option value="2">2GB</option><option value="5">5GB</option><option value="10" selected>10GB</option><option value="20">20GB</option></select></label>
+<label>録画区間（秒）<select id="seconds"><option>30</option><option selected>60</option><option>180</option></select></label>
+<label>画質<select id="quality"><option value="720">720p</option><option value="1080" selected>1080p</option></select></label>
+<label>音声<input type="checkbox" id="audio"></label>
+<label>衝撃感度<select id="sensitivity"><option value="1.5">高</option><option value="2.5" selected>中</option><option value="4">低</option></select></label>
+<label>日時を映像に焼き込む<input type="checkbox" id="stamp" checked></label>
+<small>非対応時は日時なしで録画します。</small>
+<label>GPSで速度・位置を表示<input type="checkbox" id="gps"></label>
+<small>位置情報の許可が必要です。速度は目安です。位置・速度は端末内の表示にのみ使い、映像には記録しません。</small>
+<label>夜間の明るさ補正<input type="checkbox" id="night"></label>
+<small>プレビューを明るくします。対応端末では保存映像にも補正を適用します。</small>
+<label>省電力モード<input type="checkbox" id="eco"></label>
+<small>画質設定に優先して720p・15fpsを目標に録画し、処理負荷を抑えます。</small>
+<small>設定は停車中に録画を止めて変更してください。実際の画質や保存容量は端末により異なります。</small>
+</details>
+<section class="panel"><div class="line"><h2>録画一覧</h2><button id="refresh">一覧更新</button><label>保護のみ<input type="checkbox" id="only"></label></div><video id="player" controls playsinline hidden></video><div id="list"></div></section>
+<footer>停車中に操作してください。画面ロックやアプリの切り替えで録画が中断します。端末内のデータはOSにより削除される場合があります。重要な映像は書き出してください。</footer>
+<div id="shade" hidden><p>画面減光モード</p><p id="darkStatus"></p><button id="undim">通常表示に戻す</button></div>
+<script src="app.js?v=3"></script>
+</body></html>
