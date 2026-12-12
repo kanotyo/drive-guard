@@ -1,9 +1,9 @@
 'use strict';
 // An older cached page may load this script before the new HTML arrives.
-if(!document.getElementById('bulk')){
+if(!document.getElementById('wide')){
   document.getElementById('status').textContent='更新版を読み込んでいます。';
   const url=new URL(location.href);
-  if(url.searchParams.get('v')!=='4'){url.searchParams.set('v','4');location.replace(url)}
+  if(url.searchParams.get('v')!=='5'){url.searchParams.set('v','5');location.replace(url)}
   else document.getElementById('status').textContent='更新中です。少し待ってから再読み込みしてください。';
 }else{
 const $=id=>document.getElementById(id), controls=['limit','seconds','quality','audio','sensitivity','gps','stamp','night','eco'];
@@ -41,12 +41,12 @@ function mime(){return ['video/mp4','video/webm;codecs=vp8,opus','video/webm'].f
 async function lockWake(){try{wake=await navigator.wakeLock?.request('screen');return !!wake}catch{return false}}
 function createStamp(video, rawStream, fps, onFailure, night=false, burn=true) {
   const canvas=document.createElement('canvas');
-  const w=video.videoWidth,h=video.videoHeight;
-  if(!w||!h||typeof canvas.captureStream!=='function') throw Error('日時合成に未対応');
+  const h=cfg.quality,w=h===1080?1920:1280;
+  if(!w||!h||typeof canvas.captureStream!=='function') throw Error('16:9映像処理に未対応');
   canvas.width=w;
   canvas.height=h;
   const ctx=canvas.getContext('2d',{alpha:false});
-  if(!ctx) throw Error('日時合成を開始できません');
+  if(!ctx) throw Error('16:9映像処理を開始できません');
   let nightApplied=false;
   if(night&&"filter" in ctx){
     try{ctx.filter="brightness(1.25)";nightApplied=ctx.filter!=="none";ctx.filter="none"}catch{}
@@ -62,11 +62,9 @@ function createStamp(video, rawStream, fps, onFailure, night=false, burn=true) {
   function draw(){
     const vw=video.videoWidth,vh=video.videoHeight;
     if(!vw||!vh||video.readyState<2)return false;
-    const scale=Math.min(w/vw,h/vh);
-    const dw=vw*scale,dh=vh*scale,x=(w-dw)/2,y=(h-dh)/2;
-    if(x>0.1||y>0.1){ctx.fillStyle='#000';ctx.fillRect(0,0,w,h)}
-    if(nightApplied)ctx.filter="brightness(1.25)";
-    ctx.drawImage(video,x,y,dw,dh);
+    const sw=Math.min(vw,vh*16/9),sh=sw*9/16;
+    if(nightApplied)ctx.filter='brightness(1.25)';
+    ctx.drawImage(video,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,w,h);
     if(nightApplied)ctx.filter="none";
     if(!burn)return true;
     const now=Date.now();
@@ -75,7 +73,7 @@ function createStamp(video, rawStream, fps, onFailure, night=false, burn=true) {
       const d=new Date(now);
       label=d.getFullYear()+'-'+two(d.getMonth()+1)+'-'+two(d.getDate())+' '+two(d.getHours())+':'+two(d.getMinutes())+':'+two(d.getSeconds());
     }
-    const left=Math.round(x)+pad,top=Math.round(y+dh)-size-3*pad;
+    const left=pad,top=h-size-3*pad;
     ctx.fillStyle='rgba(0,0,0,0.73)';
     ctx.fillRect(left,top,labelWidth,size+2*pad);
     ctx.fillStyle='#fff';
@@ -99,7 +97,7 @@ function createStamp(video, rawStream, fps, onFailure, night=false, burn=true) {
   function fail(error){
     if(dead)return;
     stop();
-    onFailure(error instanceof Error?error:Error('日時合成が中断しました'));
+    onFailure(error instanceof Error?error:Error('16:9映像処理が中断しました'));
   }
   function schedule(){
     handle=frameMode?video.requestVideoFrameCallback(frame):requestAnimationFrame(frame);
@@ -117,7 +115,7 @@ function createStamp(video, rawStream, fps, onFailure, night=false, burn=true) {
   try{
     const stream=canvas.captureStream(rate);
     track=stream.getVideoTracks()[0];
-    if(!track||track.readyState!=='live'||!draw())throw Error('日時合成の映像を取得できません');
+    if(!track||track.readyState!=='live'||!draw())throw Error('16:9映像処理の映像を取得できません');
     for(const audio of rawStream.getAudioTracks())stream.addTrack(audio);
     track.addEventListener('ended',fail);
     due=last+interval;
@@ -166,51 +164,18 @@ function showModes(){
   $('preview').style.filter=night?'brightness(1.25)':'none';
   $('battery').textContent=eco?'省電力 720p / 15fps':'標準';
   $('featureStatus').textContent=[
-    active&&recordedShape?recordedShape+'向き録画':'',
-    active&&shape()&&((shape()==='横')!==(window.innerWidth>window.innerHeight))?'画面の回転ロックを確認':'',
-    checked('stamp')?(pipeline?'日時合成中':active?'日時合成不可':'日時オン'):'日時オフ',
+    active?'横長 16:9 ・ '+cfg.quality+'p':'横長 16:9',
+    checked('stamp')?(pipeline?'16:9映像処理中':active?'16:9映像処理不可':'日時オン'):'日時オフ',
     night?(pipeline?.nightApplied?'夜間補正中':'夜間プレビュー'):''
   ].filter(Boolean).join(' ・ ');
   if(!active)stopGPS();
 }
-function rawFallback(){
-  pipeline?.stop();pipeline=null;stream=raw;showModes();
-}
-let turnTimer,recordedShape;
-function shape(){
-  const v=$('preview');
-  return v.videoWidth&&v.videoHeight?(v.videoWidth>v.videoHeight?'横':'縦'):'';
-}
 function prepareVideo(){
-  recordedShape=shape();
-  rawFallback();
-  if(checked('stamp')||checked('night')){
-    try{
-      pipeline=createStamp($('preview'),raw,checked('eco')?15:30,()=>{
-        if(active&&pipeline)halt('映像処理が中断しました。日時と夜間補正をオフにして再開してください。')
-      },checked('night'),checked('stamp'));
-      stream=pipeline.stream;
-      if(!checked('stamp')&&!pipeline.nightApplied)rawFallback();
-    }catch{rawFallback()}
-  }
-  showModes();
+  pipeline=createStamp($('preview'),raw,checked('eco')?15:30,()=>{
+    if(active&&pipeline)halt('16:9映像処理が中断しました。録画を確認してください。');
+  },checked('night'),checked('stamp'));
+  stream=pipeline.stream;
 }
-function checkTurn(){
-  clearTimeout(turnTimer);
-  if(!active)return;
-  turnTimer=setTimeout(()=>{
-    if(!active||document.hidden)return;
-    const next=shape();
-    showModes();
-    if(next&&next!==recordedShape&&segment?.r.state==='recording'){
-      clearTimeout(segment.timer);
-      segment.r.stop();
-    }
-  },350);
-}
-$('preview').addEventListener('resize',checkTurn);
-window.addEventListener('orientationchange',checkTurn);
-window.addEventListener('resize',checkTurn);
 async function begin(){
   if(active||busy)return;
   busy=true;ui();
@@ -225,12 +190,12 @@ async function begin(){
     raw=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},
       width:{ideal:landscape?long:short},height:{ideal:landscape?short:long},
       frameRate:{ideal:fps,max:fps}},audio:cfg.audio});
-    stream=raw;
+    stream=null;
     const preview=$('preview');
     preview.srcObject=raw;
     for(const t of raw.getTracks())t.addEventListener('ended',()=>{if(raw?.getTracks().includes(t))halt('カメラまたはマイクが中断されました')});
     await preview.play();
-    if(!shape())await new Promise(resolve=>{
+    if(!preview.videoWidth||!preview.videoHeight)await new Promise(resolve=>{
       const done=()=>{preview.removeEventListener('resize',done);resolve()};
       preview.addEventListener('resize',done);setTimeout(done,900)
     });
@@ -238,20 +203,17 @@ async function begin(){
     if(document.hidden||!raw.active)throw Error('カメラを確認し、画面を開いた状態で開始してください');
     prepareVideo();
     active=true;started=Date.now();protectUntil=0;
-    try{newSegment()}catch(e){
-      if(!pipeline)throw e;
-      segment=null;rawFallback();newSegment()
-    }
+    newSegment();
     showModes();startGPS();
     say(awake?'録画中。画面を開いたままにしてください。':'録画中。画面ロックに注意してください。');
   }catch(e){active=false;segment=null;cleanup();say('開始できません：'+e.message)}
   finally{busy=false;ui()}
 }
 function newSegment(){if(!active)return;
-if(shape()&&shape()!==recordedShape)prepareVideo();
-let type=mime(),r;try{r=new MediaRecorder(stream,{...(type?{mimeType:type}:{}),videoBitsPerSecond:cfg.quality===1080?6000000:checked('eco')?1800000:3000000})}catch(e){if(!pipeline)throw e;rawFallback();return newSegment()}let s={r,start:Date.now(),parts:[],locked:Date.now()<=protectUntil,timer:null,failed:false};segment=s;r.ondataavailable=e=>{if(e.data.size)s.parts.push(e.data)};r.onerror=()=>{s.failed=true;halt('録画エラー。直前区間の保存を試みます。')};r.onstart=ui;r.onstop=async()=>{clearTimeout(s.timer);let end=Date.now(),blob=new Blob(s.parts,{type:r.mimeType||s.parts[0]?.type||'video/mp4'});let c={id:crypto.randomUUID(),start:s.start,end,size:blob.size,locked:s.locked||s.start<=protectUntil,blob,type:blob.type};segment=null;busy=true;ui();try{if(!blob.size)throw Error('録画データが空です');await serial(async()=>{ // 先に確保し、保存失敗を明示する。保護区間は上限超過でも保存を試みる。
-try{await space(c.size)}catch(e){await put(c);throw e}await put(c)});await stats();if(s.failed)halt('録画エラー。保存した映像を確認してください。');if(active){busy=false;newSegment()}else{cleanup();if(errorMessage==='録画停止。最終区間を保存します。')say('録画を保存しました。');await render()}}catch(e){busy=false;halt('録画停止：'+e.message+'。直前区間が保存されているか確認してください。');await stats().catch(()=>{});await render().catch(()=>{})}};try{r.start()}catch(e){segment=null;if(!pipeline)throw e;rawFallback();return newSegment()}s.timer=setTimeout(()=>{if(r.state==='recording')r.stop()},cfg.seconds*1000);ui()}
-function cleanup(){clearTimeout(turnTimer);recordedShape=null;
+
+let type=mime(),r;try{r=new MediaRecorder(stream,{...(type?{mimeType:type}:{}),videoBitsPerSecond:cfg.quality===1080?6000000:checked('eco')?1800000:3000000})}catch(e){throw Error('16:9録画を開始できません。省電力モードをお試しください。')}let s={r,start:Date.now(),parts:[],locked:Date.now()<=protectUntil,timer:null,failed:false};segment=s;r.ondataavailable=e=>{if(e.data.size)s.parts.push(e.data)};r.onerror=()=>{s.failed=true;halt('録画エラー。直前区間の保存を試みます。')};r.onstart=ui;r.onstop=async()=>{clearTimeout(s.timer);let end=Date.now(),blob=new Blob(s.parts,{type:r.mimeType||s.parts[0]?.type||'video/mp4'});let c={id:crypto.randomUUID(),start:s.start,end,size:blob.size,locked:s.locked||s.start<=protectUntil,blob,type:blob.type};segment=null;busy=true;ui();try{if(!blob.size)throw Error('録画データが空です');await serial(async()=>{ // 先に確保し、保存失敗を明示する。保護区間は上限超過でも保存を試みる。
+try{await space(c.size)}catch(e){await put(c);throw e}await put(c)});await stats();if(s.failed)halt('録画エラー。保存した映像を確認してください。');if(active){busy=false;newSegment()}else{cleanup();if(errorMessage==='録画停止。最終区間を保存します。')say('録画を保存しました。');await render()}}catch(e){busy=false;halt('録画停止：'+e.message+'。直前区間が保存されているか確認してください。');await stats().catch(()=>{});await render().catch(()=>{})}};try{r.start()}catch(e){segment=null;throw Error('16:9録画を開始できません。省電力モードをお試しください。')}s.timer=setTimeout(()=>{if(r.state==='recording')r.stop()},cfg.seconds*1000);ui()}
+function cleanup(){
   stopGPS();pipeline?.stop();pipeline=null;
   raw?.getTracks().forEach(t=>t.stop());raw=null;stream=null;
   showModes();$('preview').srcObject=null;wake?.release().catch(()=>{});wake=null;busy=false;ui()}
@@ -370,3 +332,4 @@ if(applyPreset){
 }
 
 }
+
